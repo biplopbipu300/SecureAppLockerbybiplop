@@ -48,6 +48,10 @@ namespace SecureAppLocker.Service
 		[System.Runtime.InteropServices.DllImport("kernel32.dll")]
 		private static extern int WTSGetActiveConsoleSessionId();
 
+		[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+		private static extern bool GetNamedPipeClientProcessId(
+			System.Runtime.InteropServices.SafeHandle pipe, out uint clientProcessId);
+
 		private readonly ILogger<Worker> _logger;
 		private FileSystemWatcher? _configWatcher;
 
@@ -63,6 +67,7 @@ namespace SecureAppLocker.Service
 		private readonly object _promptLock = new object();
 		private readonly object _usbLock = new object();
 		private readonly object _lockoutLock = new object();
+		private readonly object _passwordUpgradeLock = new object();
 		private int _failedAttempts = 0;
 		private DateTime? _lockoutUntilUtc = null;
 		private volatile bool _isUsbUnlocked = false;
@@ -377,7 +382,7 @@ namespace SecureAppLocker.Service
 
 				bool isTimedPaused = currentConfig.PausedUntilUtc.HasValue && DateTime.UtcNow < currentConfig.PausedUntilUtc.Value;
 
-				if (currentConfig.IsActive && !isTimedPaused && currentConfig.ProtectedApps.Count > 0)
+				if (currentConfig.IsActive && !string.IsNullOrEmpty(currentConfig.MasterPasswordHash) && !isTimedPaused && currentConfig.ProtectedApps.Count > 0)
 				{
 					var activeApps = currentConfig.ProtectedApps.Where(a => a.IsEnabled).ToList();
 					var allProcs = Process.GetProcesses();
@@ -829,6 +834,101 @@ namespace SecureAppLocker.Service
 			return pipeSecurity;
 		}
 
+		// Verifies the master password against PBKDF2 (or a legacy DPAPI
+		// value from a pre-hardening install). On a successful legacy
+		// verify the stored value is upgraded to PBKDF2 immediately, so
+		// reversible password storage disappears after first login.
+		// Empty stored hash (setup required) never verifies.
+		private bool VerifyMasterPassword(LockerConfig config, string password)
+		{
+			string stored = config.MasterPasswordHash;
+			if (!PasswordHasher.Verify(password, stored))
+				return false;
+
+			if (PasswordHasher.IsLegacyFormat(stored))
+			{
+				lock (_passwordUpgradeLock)
+				{
+					try
+					{
+						if (config.MasterPasswordHash == stored)
+						{
+							config.MasterPasswordHash = PasswordHasher.Hash(password);
+							ConfigManager.SaveConfigLocal(config);
+							_logger.LogInformation("Master password storage upgraded from legacy DPAPI to PBKDF2.");
+						}
+					}
+					catch (Exception ex)
+					{
+						_logger.LogWarning($"Failed to upgrade legacy password storage: {ex.Message}");
+					}
+				}
+			}
+
+			return true;
+		}
+
+		// Config pipe ACL: administrators + SYSTEM only. The command pipe
+		// stays Interactive (lock/status/password-checked unlock), but
+		// configuration changes are an admin operation: Manager runs
+		// requireAdministrator, and a standard user's token has no enabled
+		// Administrators SID, so it cannot even connect here.
+		private PipeSecurity CreateConfigPipeSecurity()
+		{
+			var pipeSecurity = new PipeSecurity();
+
+			pipeSecurity.AddAccessRule(new PipeAccessRule(
+				new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+				PipeAccessRights.FullControl,
+				AccessControlType.Deny));
+
+			pipeSecurity.AddAccessRule(new PipeAccessRule(
+				new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+				PipeAccessRights.ReadWrite,
+				AccessControlType.Allow));
+
+			pipeSecurity.AddAccessRule(new PipeAccessRule(
+				new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+				PipeAccessRights.FullControl,
+				AccessControlType.Allow));
+
+			return pipeSecurity;
+		}
+
+		// Defense in depth on top of the ACL: impersonate the pipe client
+		// and require an elevated administrator (or SYSTEM) token.
+		// A filtered (non-elevated) admin token reports IsInRole=false,
+		// so only a genuinely elevated Manager passes. Any failure -
+		// including a client that refuses impersonation - fails closed.
+		private bool IsElevatedAdminClient(NamedPipeServerStream pipeServer, out string clientDescription)
+		{
+			uint clientPid = 0;
+			try { GetNamedPipeClientProcessId(pipeServer.SafePipeHandle, out clientPid); } catch { }
+			clientDescription = clientPid > 0 ? $"pid {clientPid}" : "unknown pid";
+
+			try
+			{
+				bool isAdmin = false;
+				string clientName = string.Empty;
+				pipeServer.RunAsClient(() =>
+				{
+					using var identity = WindowsIdentity.GetCurrent();
+					clientName = identity.Name ?? string.Empty;
+					var principal = new WindowsPrincipal(identity);
+					isAdmin = identity.IsSystem ||
+						principal.IsInRole(WindowsBuiltInRole.Administrator);
+				});
+				if (!string.IsNullOrEmpty(clientName))
+					clientDescription += $", user {clientName}";
+				return isAdmin;
+			}
+			catch (Exception ex)
+			{
+				_logger.LogWarning($"Config pipe client authentication failed ({clientDescription}): {ex.Message}");
+				return false;
+			}
+		}
+
 		private async Task StartCommandPipeServerAsync(CancellationToken stoppingToken)
 		{
 			var pipeSecurity = CreateCommonPipeSecurity();
@@ -958,22 +1058,7 @@ namespace SecureAppLocker.Service
 												return;
 											}
 
-											bool isValid = false;
-											try
-											{
-												byte[] encryptedBytes = Convert.FromBase64String(currentConfig.MasterPasswordHash);
-												string decryptedPassword = CryptoHelper.UnprotectLocalData(encryptedBytes);
-												isValid = (password == decryptedPassword);
-											}
-											catch (System.Security.Cryptography.CryptographicException)
-											{
-												isValid = false;
-											}
-											catch (Exception)
-											{
-												isValid = false;
-											}
-
+											bool isValid = VerifyMasterPassword(currentConfig, password);
 											if (isValid)
 											{
 												ResetLockoutState();
@@ -1081,15 +1166,7 @@ namespace SecureAppLocker.Service
 												return;
 											}
 
-											bool isValid = false;
-											try
-											{
-												byte[] encryptedBytes = Convert.FromBase64String(currentConfig.MasterPasswordHash);
-												string decryptedPassword = CryptoHelper.UnprotectLocalData(encryptedBytes);
-												isValid = (password == decryptedPassword);
-											}
-											catch { isValid = false; }
-
+											bool isValid = VerifyMasterPassword(currentConfig, password);
 											if (isValid)
 											{
 												ResetLockoutState();
@@ -1130,15 +1207,7 @@ namespace SecureAppLocker.Service
 											return;
 										}
 
-										bool isValid = false;
-										try
-										{
-											byte[] encryptedBytes = Convert.FromBase64String(currentConfig.MasterPasswordHash);
-											string decryptedPassword = CryptoHelper.UnprotectLocalData(encryptedBytes);
-											isValid = (password == decryptedPassword);
-										}
-										catch { isValid = false; }
-
+										bool isValid = VerifyMasterPassword(currentConfig, password);
 										if (isValid)
 										{
 											ResetLockoutState();
@@ -1246,13 +1315,25 @@ namespace SecureAppLocker.Service
 
 									if (command == "UPDATE_CONFIG")
 									{
+										if (!IsElevatedAdminClient(pipeServer, out string clientDescription))
+										{
+											_logger.LogWarning($"Rejected UPDATE_CONFIG from non-elevated client ({clientDescription}).");
+											if (_appConfig.EnableLogging) LogManager.WriteLog("CONFIG_UPDATE_REJECTED", "ALL", $"Non-elevated client ({clientDescription}) attempted UPDATE_CONFIG.");
+											if (pipeServer.IsConnected) await writer.WriteLineAsync("ERROR");
+											return;
+										}
+
+										_logger.LogInformation($"Accepted UPDATE_CONFIG from elevated client ({clientDescription}).");
 										try
 										{
 											string json = request.Substring(separatorIndex + 1);
 											_logger.LogInformation($"[DEBUG] IPC Server: Received UPDATE_CONFIG with JSON length {json.Length}");
 											var config = System.Text.Json.JsonSerializer.Deserialize<LockerConfig>(json, ConfigManager.JsonOptions);
+											if (config == null) throw new InvalidOperationException("Empty config payload.");
 											if (config != null)
 											{
+												if (string.IsNullOrEmpty(config.MasterPasswordHash))
+													config.IsActive = false;
 												config.MaxFailedAttempts = Math.Clamp(config.MaxFailedAttempts, 3, 20);
 												config.LockoutDurationMinutes = Math.Clamp(config.LockoutDurationMinutes, 1, 60);
 												ConfigManager.SaveConfigLocal(config);
@@ -1263,7 +1344,7 @@ namespace SecureAppLocker.Service
 												_approvedPids.Clear();
 												_safePids.Clear();
 												NotifyTrayStatusChanged();
-												_logger.LogInformation("Configuration updated securely via IPC.");
+												_logger.LogInformation("Configuration updated via authenticated admin IPC.");
 												if (pipeServer.IsConnected)
 												{
 													await writer.WriteLineAsync("SUCCESS");
@@ -1278,6 +1359,11 @@ namespace SecureAppLocker.Service
 												try { await writer.WriteLineAsync("ERROR"); } catch { }
 											}
 										}
+									}
+									else
+									{
+										_logger.LogWarning($"Rejected unknown config pipe command: {command}");
+										if (pipeServer.IsConnected) await writer.WriteLineAsync("ERROR");
 									}
 								}
 							}

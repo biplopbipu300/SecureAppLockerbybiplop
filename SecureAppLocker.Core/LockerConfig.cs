@@ -45,9 +45,14 @@ namespace SecureAppLocker.Core
         public string UnlockMode { get; set; } = "AppSpecific";
         public int TimeoutMinutes { get; set; } = 5;
         public int PollingIntervalMs { get; set; } = 300;
+        // PBKDF2 hash (see PasswordHasher). Empty = first-run setup
+        // required; there is no default password. Legacy installs may
+        // hold a DPAPI blob here until upgraded on successful verify.
         public string MasterPasswordHash { get; set; } = string.Empty;
+        // PBKDF2 hash of the recovery code (name kept for config compat).
         public string EncryptedRecoveryCode { get; set; } = string.Empty;
-        public bool IsActive { get; set; } = true;
+        // Protection stays off until a master password has been set.
+        public bool IsActive { get; set; } = false;
         public bool EnableLogging { get; set; } = true;
         public bool AutoUnlockOnMatch { get; set; } = false;
         public string Language { get; set; } = "en";

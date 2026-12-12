@@ -104,6 +104,24 @@ namespace SecureAppLocker.Manager
                 rootElement.Loaded -= MainWindow_Loaded;
             }
 
+            // First run: no master password exists yet (and there is no
+            // default). Manager is already elevated, so force setup
+            // before the dashboard; protection stays off until the
+            // admin enables it afterwards.
+            if (string.IsNullOrEmpty(_config.MasterPasswordHash))
+            {
+                bool setupComplete = await ShowFirstRunSetupDialogAsync();
+                if (!setupComplete)
+                {
+                    Application.Current.Exit();
+                    return;
+                }
+
+                MainRootGrid.Visibility = Visibility.Visible;
+                _ = CheckForUpdatesAsync(silent: true);
+                return;
+            }
+
             while (true)
             {
                 var passwordBox = new PasswordBox { PlaceholderText = LocalizationManager.T("Auth.PasswordPlaceholder", "Enter Master Password") };
@@ -221,9 +239,10 @@ namespace SecureAppLocker.Manager
                             }
                             else
                             {
-                                if (VerifyDPAPIPassword(enteredPassword, _config.MasterPasswordHash))
+                                if (PasswordHasher.Verify(enteredPassword, _config.MasterPasswordHash))
                                 {
                                     isAuthenticated = true;
+                                    await TryUpgradeLegacyMasterPasswordAsync(enteredPassword);
                                 }
                                 else
                                 {
@@ -270,6 +289,152 @@ namespace SecureAppLocker.Manager
             }
         }
 
+        // Fresh config from disk (preserves password/recovery/USB state)
+        // overlaid with the current UI state.
+        private LockerConfig BuildConfigFromUiState()
+        {
+            var config = ConfigManager.LoadConfig();
+            config.TimeoutMinutes = _config.TimeoutMinutes;
+            config.PollingIntervalMs = _config.PollingIntervalMs;
+            config.UnlockMode = _config.UnlockMode;
+            config.IsActive = _config.IsActive;
+            config.PausedUntilUtc = _config.PausedUntilUtc;
+            config.EnableLogging = _config.EnableLogging;
+            config.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
+            config.HotkeyEnabled = _config.HotkeyEnabled;
+            config.HotkeyModifiers = _config.HotkeyModifiers;
+            config.HotkeyVirtualKey = _config.HotkeyVirtualKey;
+            config.Language = _config.Language;
+            config.EnableFailedAttemptLockout = _config.EnableFailedAttemptLockout;
+            config.MaxFailedAttempts = _config.MaxFailedAttempts;
+            config.LockoutDurationMinutes = _config.LockoutDurationMinutes;
+            config.ProtectedApps = _config.ProtectedApps.ToList();
+            config.TrustedParents = _config.TrustedParents.ToList();
+            config.TrustedCommands = _config.TrustedCommands.ToList();
+            config.UsbKeys = _config.UsbKeys.ToList();
+            return config;
+        }
+
+        // Best-effort upgrade of a legacy DPAPI password value to PBKDF2
+        // after a successful local verify (the service does the same on
+        // its own verify path).
+        private async Task TryUpgradeLegacyMasterPasswordAsync(string password)
+        {
+            if (!PasswordHasher.IsLegacyFormat(_config.MasterPasswordHash))
+                return;
+
+            try
+            {
+                var tempConfig = BuildConfigFromUiState();
+                tempConfig.MasterPasswordHash = PasswordHasher.Hash(password);
+                if (await ConfigManager.SaveConfigViaIPCAsync(tempConfig))
+                    _config = tempConfig;
+            }
+            catch
+            {
+                // Login already succeeded; upgrade retries next time.
+            }
+        }
+
+        private async Task<bool> ShowFirstRunSetupDialogAsync()
+        {
+            var newPasswordBox = new PasswordBox { PlaceholderText = LocalizationManager.T("Recovery.NewPasswordPlaceholder", "Enter New Master Password"), Margin = new Thickness(0, 0, 0, 8) };
+            var confirmPasswordBox = new PasswordBox { PlaceholderText = LocalizationManager.T("Recovery.ConfirmPasswordPlaceholder", "Confirm New Master Password") };
+            var errorTextBlock = new TextBlock { Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red), Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
+            var stackPanel = new StackPanel
+            {
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = LocalizationManager.T("Password.FirstRunSetupBody", "Set a master password to finish setup. There is no default password. A recovery code will be generated next - save it somewhere safe."),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 0, 0, 12)
+                    },
+                    newPasswordBox,
+                    confirmPasswordBox,
+                    errorTextBlock
+                }
+            };
+
+            var dialog = new ContentDialog
+            {
+                Title = LocalizationManager.T("Password.FirstRunSetupTitle", "Set Up Master Password"),
+                Content = stackPanel,
+                PrimaryButtonText = LocalizationManager.T("Password.FirstRunSetupButton", "Set Password"),
+                CloseButtonText = LocalizationManager.T("Common.Cancel", "Cancel"),
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = this.Content.XamlRoot
+            };
+
+            bool isSetup = false;
+            string recoveryCode = string.Empty;
+            dialog.Closing += async (s, args) =>
+            {
+                if (args.Result == ContentDialogResult.Primary && !isSetup)
+                {
+                    var deferral = args.GetDeferral();
+                    args.Cancel = true;
+                    try
+                    {
+                        if (string.IsNullOrEmpty(newPasswordBox.Password) ||
+                            newPasswordBox.Password != confirmPasswordBox.Password)
+                        {
+                            errorTextBlock.Text = LocalizationManager.T("Recovery.PasswordMismatch", "New passwords do not match or are empty.");
+                            errorTextBlock.Visibility = Visibility.Visible;
+                            return;
+                        }
+
+                        if (!Regex.IsMatch(newPasswordBox.Password, PasswordRegex))
+                        {
+                            errorTextBlock.Text = LocalizationManager.T("Password.InvalidCharsError", "Password contains invalid characters. Use only English letters, numbers, and standard punctuation.");
+                            errorTextBlock.Visibility = Visibility.Visible;
+                            return;
+                        }
+
+                        recoveryCode = GenerateRecoveryCode();
+                        var tempConfig = BuildConfigFromUiState();
+                        tempConfig.MasterPasswordHash = PasswordHasher.Hash(newPasswordBox.Password);
+                        tempConfig.EncryptedRecoveryCode = PasswordHasher.Hash(recoveryCode);
+                        tempConfig.IsActive = false;
+
+                        bool success = await ConfigManager.SaveConfigViaIPCAsync(tempConfig);
+                        if (!success)
+                        {
+                            errorTextBlock.Text = LocalizationManager.T("Common.SaveIpcFailed", "Failed to save configuration via IPC.");
+                            errorTextBlock.Visibility = Visibility.Visible;
+                            return;
+                        }
+
+                        _config = tempConfig;
+                        isSetup = true;
+                        dialog.Hide();
+                    }
+                    catch (Exception ex)
+                    {
+                        errorTextBlock.Text = LocalizationManager.F("Common.SaveFailed", "Failed to save configuration: {0}", ex.Message);
+                        errorTextBlock.Visibility = Visibility.Visible;
+                    }
+                    finally
+                    {
+                        deferral.Complete();
+                    }
+                }
+            };
+
+            await dialog.ShowAsync();
+            if (!isSetup)
+                return false;
+
+            LoadConfiguration();
+            await ShowRecoveryKeyDialogAsync(
+                LocalizationManager.T("Password.RecoveryGeneratedTitle", "Recovery Code Generated"),
+                recoveryCode,
+                LocalizationManager.T("Password.RecoveryGeneratedSubtitle", "Your offline recovery code is:"));
+            ShowSuccess(LocalizationManager.T("Password.FirstRunSetupSuccess", "Master password set. Enable protection when you are ready."));
+            return true;
+        }
+
         private async Task<bool> ShowRecoveryDialogAsync()
         {
             var recoveryCodeBox = new TextBox { PlaceholderText = LocalizationManager.T("Recovery.KeyPlaceholder", "Enter Recovery Key (SAL-XXXX...)"), Margin = new Thickness(0, 0, 0, 8) };
@@ -304,7 +469,7 @@ namespace SecureAppLocker.Manager
                         return;
                     }
 
-                    if (!VerifyDPAPIPassword(recoveryCodeBox.Text.Trim(), _config.EncryptedRecoveryCode))
+                    if (!PasswordHasher.Verify(recoveryCodeBox.Text.Trim(), _config.EncryptedRecoveryCode))
                     {
                         errorTextBlock.Text = LocalizationManager.T("Recovery.InvalidKey", "Invalid recovery key. Please check and try again.");
                         errorTextBlock.Visibility = Visibility.Visible;
@@ -338,7 +503,10 @@ namespace SecureAppLocker.Manager
                     tempConfig.TrustedParents = _config.TrustedParents.ToList();
                     tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
 
-                    tempConfig.MasterPasswordHash = HashDPAPIPassword(newPasswordBox.Password);
+                    tempConfig.MasterPasswordHash = PasswordHasher.Hash(newPasswordBox.Password);
+                    // Re-store the (verified) recovery code as PBKDF2,
+                    // upgrading any legacy DPAPI value.
+                    tempConfig.EncryptedRecoveryCode = PasswordHasher.Hash(recoveryCodeBox.Text.Trim());
 
                     bool success = await ConfigManager.SaveConfigViaIPCAsync(tempConfig);
                     if (success)
@@ -503,8 +671,8 @@ namespace SecureAppLocker.Manager
             TimeoutNumberBox.Value = _config.TimeoutMinutes >= 0 ? _config.TimeoutMinutes : 5;
             PollingIntervalBox.Value = _config.PollingIntervalMs > 0 ? _config.PollingIntervalMs : 300;
 
-            bool isDefaultPassword = VerifyDPAPIPassword("1234", _config.MasterPasswordHash);
-            if (isDefaultPassword)
+            bool isSetupRequired = string.IsNullOrEmpty(_config.MasterPasswordHash);
+            if (isSetupRequired)
             {
                 OldPasswordBox.Visibility = Visibility.Collapsed;
                 ShowInfo(LocalizationManager.T("Password.FirstTimeSetup", "First time setup: Please set a new Master Password."));
@@ -2372,8 +2540,8 @@ namespace SecureAppLocker.Manager
                 return;
             }
 
-            bool isDefaultPassword = VerifyDPAPIPassword("1234", _config.MasterPasswordHash);
-            if (!isDefaultPassword && !VerifyDPAPIPassword(oldPass, _config.MasterPasswordHash))
+            bool isSetupRequired = string.IsNullOrEmpty(_config.MasterPasswordHash);
+            if (!isSetupRequired && !PasswordHasher.Verify(oldPass, _config.MasterPasswordHash))
             {
                 ShowError(LocalizationManager.T("Password.IncorrectCurrentError", "Incorrect current password."));
                 return;
@@ -2397,10 +2565,10 @@ namespace SecureAppLocker.Manager
             tempConfig.TrustedParents = _config.TrustedParents.ToList();
             tempConfig.TrustedCommands = _config.TrustedCommands.ToList();
 
-            tempConfig.MasterPasswordHash = HashDPAPIPassword(newPass);
+            tempConfig.MasterPasswordHash = PasswordHasher.Hash(newPass);
 
             string recoveryCode = GenerateRecoveryCode();
-            tempConfig.EncryptedRecoveryCode = HashDPAPIPassword(recoveryCode);
+            tempConfig.EncryptedRecoveryCode = PasswordHasher.Hash(recoveryCode);
 
             try
             {
@@ -2506,7 +2674,7 @@ namespace SecureAppLocker.Manager
             {
                 if (args.Result == ContentDialogResult.Primary && !isValid)
                 {
-                    if (VerifyDPAPIPassword(passwordBox.Password, _config.MasterPasswordHash))
+                    if (PasswordHasher.Verify(passwordBox.Password, _config.MasterPasswordHash))
                     {
                         isValid = true;
                     }
@@ -2523,19 +2691,27 @@ namespace SecureAppLocker.Manager
             var result = await dialog.ShowAsync();
             if (result == ContentDialogResult.Primary && isValid)
             {
+                // Recovery codes are stored as one-way PBKDF2 hashes and
+                // cannot be displayed again. Issue a fresh code instead;
+                // the previous code stops working once this is saved.
                 try
                 {
-                    byte[] encryptedBytes = Convert.FromBase64String(_config.EncryptedRecoveryCode);
-                    string recoveryCode = CryptoHelper.UnprotectLocalData(encryptedBytes);
-                    
+                    string recoveryCode = GenerateRecoveryCode();
+                    var tempConfig = BuildConfigFromUiState();
+                    tempConfig.EncryptedRecoveryCode = PasswordHasher.Hash(recoveryCode);
+
+                    bool success = await ConfigManager.SaveConfigViaIPCAsync(tempConfig);
+                    if (!success) throw new Exception("Service IPC returned failure.");
+                    _config = tempConfig;
+
                     await ShowRecoveryKeyDialogAsync(
-                        LocalizationManager.T("Password.RecoveryBackupTitle", "Recovery Key Backup"),
+                        LocalizationManager.T("Password.RecoveryRegeneratedTitle", "New Recovery Code"),
                         recoveryCode,
-                        LocalizationManager.T("Password.RecoveryCurrentSubtitle", "Your current recovery code is:"));
+                        LocalizationManager.T("Password.RecoveryRegeneratedSubtitle", "Your new recovery code is (the old one no longer works):"));
                 }
                 catch (Exception ex)
                 {
-                    ShowError(LocalizationManager.F("Password.DecryptRecoveryFailed", "Failed to decrypt recovery key: {0}", ex.Message));
+                    ShowError(LocalizationManager.F("Password.RegenerateRecoveryFailed", "Failed to generate a new recovery key: {0}", ex.Message));
                 }
             }
         }
@@ -2610,6 +2786,13 @@ namespace SecureAppLocker.Manager
         private async void DeactivateSwitch_Toggled(object sender, RoutedEventArgs e)
         {
             if (_config == null || DeactivateSwitch == null) return;
+
+            if (DeactivateSwitch.IsOn && string.IsNullOrEmpty(_config.MasterPasswordHash))
+            {
+                ShowError(LocalizationManager.T("Password.SetupRequiredBeforeProtection", "Set a master password before enabling protection."));
+                DeactivateSwitch.IsOn = false;
+                return;
+            }
             
             if (_config.IsActive != DeactivateSwitch.IsOn)
             {
@@ -2687,27 +2870,6 @@ namespace SecureAppLocker.Manager
                 _pauseTimer.Stop();
         }
 
-        // --- DPAPI Helper Methods ---
-        private bool VerifyDPAPIPassword(string input, string base64Hash)
-        {
-            if (string.IsNullOrEmpty(base64Hash)) return false;
-            try
-            {
-                byte[] encryptedBytes = Convert.FromBase64String(base64Hash);
-                string decrypted = CryptoHelper.UnprotectLocalData(encryptedBytes);
-                return input == decrypted;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private string HashDPAPIPassword(string input)
-        {
-            byte[] encryptedBytes = CryptoHelper.ProtectLocalData(input);
-            return Convert.ToBase64String(encryptedBytes);
-        }
 
         private static async Task<string?> SendCommandPipeRequestAsync(string request)
         {
@@ -2765,10 +2927,6 @@ namespace SecureAppLocker.Manager
                 AccessControlType.Deny));
             pipeSecurity.AddAccessRule(new PipeAccessRule(
                 new SecurityIdentifier(WellKnownSidType.InteractiveSid, null),
-                PipeAccessRights.ReadWrite,
-                AccessControlType.Allow));
-            pipeSecurity.AddAccessRule(new PipeAccessRule(
-                new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
                 PipeAccessRights.ReadWrite,
                 AccessControlType.Allow));
             pipeSecurity.AddAccessRule(new PipeAccessRule(

@@ -28,12 +28,18 @@ Binary icons are not stored in git; they are generated at build time by
   Manager → Protection → *Hotkey Lock*. If another app already owns the
   combination, registration fails gracefully and is logged to
   `ui_hotkey.log` next to the UI executable.
+- **Security hardening (phase 2):** configuration changes are accepted
+  only from an elevated administrator Manager (admin-only config-pipe
+  ACL plus impersonation check in the service — a standard user can no
+  longer rewrite the config over IPC); master password and recovery
+  code are stored as PBKDF2-HMAC-SHA256 hashes (600k iterations,
+  legacy DPAPI values upgrade automatically on first successful
+  login); and there is **no default password** — first launch forces
+  setting a master password and recovery code, with protection off
+  until then.
 
 **Roadmap**
 
-- Security hardening first: authenticated IPC (config changes only from
-  an admin Manager), slow password hashing, forced first-run password
-  setup. See docs/DESIGN.md.
 - Remote lock/unlock from anywhere via a dedicated web app that pairs
   (QR / one-time code) with multiple Windows devices, with a device list
   and per-device or lock-all controls. Locking is one tap; unlocking
@@ -116,9 +122,8 @@ While the core background service is designed to trigger a system BSOD if forcef
 ### Initial Setup & Installation
 1. **Download:** Grab the latest installer from the **Releases** page.
 2. **Install & Secure:** Run the setup. **Crucial:** During installation, you will be required to set an *Uninstall Password*. Keep this safe! This step also installs the UI components and registers the `SecureAppLocker` background service with Windows.
-3. **First Launch:** Open **SecureAppLocker Manager** from your Start menu. **Important Note:** The default Master Password is **`1234`**. You will need this to authenticate and access the manager interface for the very first time. 
-4. **Change Master Password:** Once inside, it is highly recommended to change the default password immediately via the settings. Make sure to safely save the generated Recovery Key.
-5. **Add Protected Apps:** The Master Protection Switch is toggled **ON** by default upon launch. Use **Select from Start Menu...** to pick installed Win32 apps from a searchable list, or click **Browse & Add Executable...** to add any `.exe` manually. The manager automatically reads the executable's internal metadata for accurate tracking.
+3. **First Launch:** Open **SecureAppLocker Manager** from your Start menu (it runs elevated). There is **no default password**: first launch forces you to set a master password and shows a generated recovery key — save that key somewhere safe offline.
+4. **Add Protected Apps:** Protection is **OFF** until you turn the Master Protection Switch on. Use **Select from Start Menu...** to pick installed Win32 apps from a searchable list, or click **Browse & Add Executable...** to add any `.exe` manually. The manager automatically reads the executable's internal metadata for accurate tracking.
 
 ## 🧠 How It Works (Under the Hood)
 

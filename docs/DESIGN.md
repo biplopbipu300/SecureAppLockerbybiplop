@@ -209,3 +209,38 @@ Phase 2 hardening before remote unlock or admin deployment:
   the password prompt to phish the master password.
 - Treat process identity (name/metadata/parent/PID) as spoofable;
   document polling race; do not implement README's BSOD claim.
+
+
+### Phase 2 hardening — implemented (2026-12-12, pending Windows verification)
+- Config pipe: admin-only ACL (BuiltinAdministrators + SYSTEM, Network
+  denied) AND service-side impersonation check
+  (`RunAsClient` + `WindowsPrincipal.IsInRole(Administrator)`, client
+  PID logged, fail-closed, `ERROR` reply, audit-logged rejection).
+  Manager client explicitly requests Impersonation level. No first-run
+  exception: Manager is requireAdministrator, so setup saves through
+  the same authenticated path. Command pipe audited: LOCK_NOW/status/
+  settings are low-privilege and fail-secure/read-only; UNLOCK,
+  TRUSTED_RUN and VERIFY_MASTER are password-verified with lockout;
+  no config-changing command exists there. CANCEL (clear pending
+  prompt) remains low-privilege — worst case a local user dismisses a
+  prompt for an app that stays locked.
+- Passwords: `SecureAppLocker.Core/PasswordHasher.cs` —
+  PBKDF2-HMAC-SHA256, 600k iterations, 16-byte salt, 32-byte hash,
+  versioned `pbkdf2-sha256$...` format, constant-time compare.
+  Legacy DPAPI values verify once and upgrade on success (service
+  verify path and Manager local fallback; recovery code rehashed on
+  recovery use). Recovery codes are hash-only now: "view recovery"
+  regenerates a fresh code instead of displaying the old one.
+- No default password: default config has empty hash + IsActive=false;
+  LoadConfig forces IsActive=false while hash is empty; service does
+  not enforce while hash is empty; Manager forces first-run setup
+  (password + recovery code) before the dashboard and refuses to
+  enable protection before setup.
+- Trigger/Manager pipes: BuiltinUsers removed; Interactive + SYSTEM
+  only, Network denied on trigger pipe. Residual risk: a process in
+  the same interactive session can still send TRIGGER/TRAY_STATUS or
+  squat the pipe name before the UI starts, spoofing a prompt.
+  Closing that needs signed service->UI messages (per-install key,
+  SYSTEM+UI only) — planned with the remote-agent work, not done here.
+  Process-identity spoofing and the polling race also remain as
+  documented upstream limitations.

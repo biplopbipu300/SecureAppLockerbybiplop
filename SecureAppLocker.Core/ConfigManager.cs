@@ -115,10 +115,15 @@ namespace SecureAppLocker.Core
                     string json = reader.ReadToEnd();
 
                     var config = JsonSerializer.Deserialize<LockerConfig>(json, JsonOptions);
-                    if (config != null && !string.IsNullOrEmpty(config.MasterPasswordHash))
+                    if (config != null)
                     {
                         config.MaxFailedAttempts = Math.Clamp(config.MaxFailedAttempts, 3, 20);
                         config.LockoutDurationMinutes = Math.Clamp(config.LockoutDurationMinutes, 1, 60);
+                        // Empty hash = first-run setup required. Protection
+                        // must not run without a master password to unlock
+                        // with, whatever a stale/tampered IsActive says.
+                        if (string.IsNullOrEmpty(config.MasterPasswordHash))
+                            config.IsActive = false;
                         return config;
                     }
                     break;
@@ -166,11 +171,15 @@ namespace SecureAppLocker.Core
 
         public static async Task<bool> SaveConfigViaIPCAsync(LockerConfig config)
         {
+            // Impersonation level is explicit: the service authenticates
+            // this client by impersonating it and requiring an elevated
+            // administrator token before accepting UPDATE_CONFIG.
             using var pipeClient = new NamedPipeClientStream(
-                ".", 
-                "SecureAppLocker_ConfigPipe", 
-                PipeDirection.InOut, 
-                PipeOptions.Asynchronous);
+                ".",
+                "SecureAppLocker_ConfigPipe",
+                PipeDirection.InOut,
+                PipeOptions.Asynchronous,
+                TokenImpersonationLevel.Impersonation);
             
             // If it fails to connect within 2 seconds, it will throw a TimeoutException
             await pipeClient.ConnectAsync(2000); 
@@ -193,11 +202,17 @@ namespace SecureAppLocker.Core
 
         private static LockerConfig CreateDefaultConfig(string configPath)
         {
-            var defaultConfig = new LockerConfig();
+            // No default password. Empty hash means first-run setup is
+            // required; Manager (elevated) forces setting a master
+            // password + recovery code, and protection stays inactive
+            // until then.
+            var defaultConfig = new LockerConfig
+            {
+                MasterPasswordHash = string.Empty,
+                EncryptedRecoveryCode = string.Empty,
+                IsActive = false
+            };
 
-            byte[] encryptedBytes = CryptoHelper.ProtectLocalData("1234");
-            defaultConfig.MasterPasswordHash = Convert.ToBase64String(encryptedBytes);
-            
             SaveConfigLocal(defaultConfig);
             return defaultConfig;
         }

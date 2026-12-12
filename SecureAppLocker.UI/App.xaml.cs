@@ -51,9 +51,20 @@ namespace SecureAppLocker.UI
 
 		private async Task StartPersistentListenerAsync(Microsoft.UI.Dispatching.DispatcherQueue dispatcherQueue)
 		{
+			// Only the interactive session (this UI's user) and SYSTEM
+			// (the service, the only legitimate sender) may connect.
+			// Previously BuiltinUsers allowed any local account/service
+			// to spoof TRIGGER prompts. Residual risk: another process
+			// in the same interactive session can still send TRIGGER or
+			// squat the pipe name before the UI starts; closing that
+			// needs signed service->UI messages (see docs/DESIGN.md).
 			var pipeSecurity = new PipeSecurity();
 			pipeSecurity.AddAccessRule(new PipeAccessRule(
-				new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+				new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+				PipeAccessRights.FullControl,
+				AccessControlType.Deny));
+			pipeSecurity.AddAccessRule(new PipeAccessRule(
+				new SecurityIdentifier(WellKnownSidType.InteractiveSid, null),
 				PipeAccessRights.ReadWrite,
 				AccessControlType.Allow));
 			pipeSecurity.AddAccessRule(new PipeAccessRule(
