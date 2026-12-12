@@ -20,16 +20,16 @@ jobs:
 
     steps:
     - name: Checkout Code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
 
     - name: Setup .NET
-      uses: actions/setup-dotnet@v4
+      uses: actions/setup-dotnet@v5
       with:
         dotnet-version: 10.0.x
 
     # Binary icon/logo assets are not stored in git; generate them first.
     - name: Setup Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v6
       with:
         python-version: '3.12'
 
@@ -76,7 +76,7 @@ jobs:
         Compress-Archive -Path ./publish/* -DestinationPath ./SecureAppLocker-Release-$version.zip
 
     - name: Upload Build Artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v6
       with:
         name: SecureAppLocker-Windows-x64
         path: ./SecureAppLocker-Release-*.zip
