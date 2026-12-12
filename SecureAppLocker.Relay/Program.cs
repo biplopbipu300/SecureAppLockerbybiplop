@@ -25,6 +25,14 @@ using SecureAppLocker.Relay;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// PaaS hosts (Railway/Render/Fly) inject PORT; honor it so web-dashboard
+// deploys work without extra configuration.
+string? portEnv = Environment.GetEnvironmentVariable("PORT");
+if (!string.IsNullOrWhiteSpace(portEnv))
+{
+    builder.WebHost.UseUrls($"http://+:{portEnv}");
+}
+
 string dataDirectory = Environment.GetEnvironmentVariable("RELAY_DATA_DIR")
     ?? Path.Combine(AppContext.BaseDirectory, "data");
 
