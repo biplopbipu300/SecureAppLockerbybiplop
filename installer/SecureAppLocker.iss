@@ -457,7 +457,7 @@ begin
     if (not Purge) and (not UninstallSilent) and DirExists(DataDir) then
       Purge := MsgBox('Also delete SecureAppLocker settings, master-' +
         'password data, pairing and audit logs in ' + DataDir + '?' +
-        #13#10#13#10 + 'Choose No to keep them for a future reinstall.',
+        Chr(13) + Chr(10) + Chr(13) + Chr(10) + 'Choose No to keep them for a future reinstall.',
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
     if Purge then
       DelTree(DataDir, True, True, True);
