@@ -1,6 +1,6 @@
 # SecureAppLocker relay on Cloudflare Workers (Free plan, no card).
 # Deploy: see README.md in this folder / docs/CLOUDFLARE-RELAY.md.
-name = "secureapplocker-relay"
+name = "applockbybiplop"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
 workers_dev = true
