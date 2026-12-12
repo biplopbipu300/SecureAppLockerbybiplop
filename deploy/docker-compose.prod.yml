@@ -1,0 +1,35 @@
+# Production relay stack for a free VM (Oracle Always Free / GCP e2-micro).
+# Usage: set RELAY_DOMAIN in .env (e.g. mylocker.duckdns.org), then
+#   docker compose -f deploy/docker-compose.prod.yml up -d
+services:
+  relay:
+    image: ghcr.io/biplopbipu300/secureapplocker-relay:latest
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      RELAY_DATA_DIR: /data
+      RELAY_TRUST_PROXY: "true"
+    volumes:
+      - relay_data:/data
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?set RELAY_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - relay
+
+volumes:
+  relay_data:
+  caddy_data:
+  caddy_config:
