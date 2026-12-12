@@ -322,6 +322,25 @@
 								</Grid>
 							</StackPanel>
 
+							<!-- Remote Access (relay pairing) -->
+							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+								<StackPanel Spacing="2">
+									<TextBlock Text="Remote Access" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+									<TextBlock Text="Pair this PC with the SecureAppLocker web app to lock/unlock it from anywhere. Generate a one-time pairing code in the web app (Pair device), then enter the relay address and code here. The Remote Agent service connects outbound only." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+								</StackPanel>
+								<TextBlock x:Name="RemoteStatusText" Text="Not paired." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+								<TextBox x:Name="RemoteRelayUrlBox" Header="Relay address (https://…)" PlaceholderText="https://relay.example.com" />
+								<TextBox x:Name="RemotePairingCodeBox" Header="One-time pairing code" PlaceholderText="XXXX-XXXX" />
+								<Grid ColumnSpacing="12">
+									<Grid.ColumnDefinitions>
+										<ColumnDefinition Width="*" />
+										<ColumnDefinition Width="*" />
+									</Grid.ColumnDefinitions>
+									<Button Grid.Column="0" Content="Pair this PC" Style="{ThemeResource AccentButtonStyle}" Click="RemotePair_Click" HorizontalAlignment="Stretch" />
+									<Button Grid.Column="1" Content="Unpair" Click="RemoteUnpair_Click" HorizontalAlignment="Stretch" />
+								</Grid>
+							</StackPanel>
+
 							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 								<Grid>
 									<Grid.ColumnDefinitions>

@@ -1,0 +1,10 @@
+.git
+**/bin
+**/obj
+publish
+*.zip
+SecureAppLocker.Manager
+SecureAppLocker.Service
+SecureAppLocker.UI
+Languages
+screenshots

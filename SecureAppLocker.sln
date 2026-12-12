@@ -11,6 +11,12 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SecureAppLocker.Service", "
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SecureAppLocker.UI", "SecureAppLocker.UI\SecureAppLocker.UI.csproj", "{914B262D-97F6-4456-8CCD-E39BF1F2B4CC}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SecureAppLocker.Protocol", "SecureAppLocker.Protocol\SecureAppLocker.Protocol.csproj", "{A83DBA88-B396-4313-BD5E-6A304413AB8E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SecureAppLocker.Relay", "SecureAppLocker.Relay\SecureAppLocker.Relay.csproj", "{0D4D7CFC-DD02-479E-AFB5-F75CB95E4305}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SecureAppLocker.RemoteAgent", "SecureAppLocker.RemoteAgent\SecureAppLocker.RemoteAgent.csproj", "{ECF06FDC-6310-49C6-B5D5-54FD4E34CCF7}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -36,5 +42,17 @@ Global
 		{914B262D-97F6-4456-8CCD-E39BF1F2B4CC}.Debug|Any CPU.Build.0 = Debug|x86
 		{914B262D-97F6-4456-8CCD-E39BF1F2B4CC}.Release|Any CPU.ActiveCfg = Release|x86
 		{914B262D-97F6-4456-8CCD-E39BF1F2B4CC}.Release|Any CPU.Build.0 = Release|x86
+		{A83DBA88-B396-4313-BD5E-6A304413AB8E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A83DBA88-B396-4313-BD5E-6A304413AB8E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A83DBA88-B396-4313-BD5E-6A304413AB8E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A83DBA88-B396-4313-BD5E-6A304413AB8E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{0D4D7CFC-DD02-479E-AFB5-F75CB95E4305}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0D4D7CFC-DD02-479E-AFB5-F75CB95E4305}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0D4D7CFC-DD02-479E-AFB5-F75CB95E4305}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0D4D7CFC-DD02-479E-AFB5-F75CB95E4305}.Release|Any CPU.Build.0 = Release|Any CPU
+		{ECF06FDC-6310-49C6-B5D5-54FD4E34CCF7}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{ECF06FDC-6310-49C6-B5D5-54FD4E34CCF7}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{ECF06FDC-6310-49C6-B5D5-54FD4E34CCF7}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{ECF06FDC-6310-49C6-B5D5-54FD4E34CCF7}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

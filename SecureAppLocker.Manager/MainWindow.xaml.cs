@@ -599,6 +599,8 @@ namespace SecureAppLocker.Manager
                 HotkeyLockSwitch.IsOn = _config.HotkeyEnabled;
                 HotkeyLockSwitch.Toggled += HotkeyLockSwitch_Toggled;
             }
+            LoadRemoteEnrollment();
+
             if (LockoutSwitch != null)
             {
                 LockoutSwitch.Toggled -= LockoutSwitch_Toggled;
@@ -1918,6 +1920,103 @@ namespace SecureAppLocker.Manager
                     ? "Hotkey lock (Ctrl+Alt+L) enabled."
                     : "Hotkey lock disabled.");
             }
+        }
+
+        // ---- Remote Access (relay pairing) ----
+        // Enrollment file shared with SecureAppLocker.RemoteAgent:
+        // %ProgramData%\SecureAppLocker\remote-agent.json (admin ACL folder).
+        // Manager writes relayUrl + pairingCode; the agent redeems the
+        // code, stores its DPAPI-protected credential, and clears the code.
+        private static string RemoteAgentConfigPath()
+        {
+            string programData = Environment.GetFolderPath(
+                Environment.SpecialFolder.CommonApplicationData);
+            return Path.Combine(programData, "SecureAppLocker", "remote-agent.json");
+        }
+
+        private System.Text.Json.Nodes.JsonObject LoadRemoteAgentJson()
+        {
+            try
+            {
+                string path = RemoteAgentConfigPath();
+                if (File.Exists(path))
+                {
+                    var node = System.Text.Json.Nodes.JsonNode.Parse(
+                        File.ReadAllText(path)) as System.Text.Json.Nodes.JsonObject;
+                    if (node != null) return node;
+                }
+            }
+            catch
+            {
+                // Corrupt file: start fresh; pairing rewrites it.
+            }
+            return new System.Text.Json.Nodes.JsonObject();
+        }
+
+        private void SaveRemoteAgentJson(System.Text.Json.Nodes.JsonObject json)
+        {
+            string path = RemoteAgentConfigPath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, json.ToJsonString(
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            File.Move(tmp, path, overwrite: true);
+        }
+
+        private void LoadRemoteEnrollment()
+        {
+            if (RemoteRelayUrlBox == null || RemoteStatusText == null) return;
+            var json = LoadRemoteAgentJson();
+            string relayUrl = json["relayUrl"]?.GetValue<string>() ?? string.Empty;
+            string pairingCode = json["pairingCode"]?.GetValue<string>() ?? string.Empty;
+            string deviceId = json["deviceId"]?.GetValue<string>() ?? string.Empty;
+            string credential = json["credentialProtected"]?.GetValue<string>() ?? string.Empty;
+
+            RemoteRelayUrlBox.Text = relayUrl;
+            RemoteStatusText.Text =
+                !string.IsNullOrEmpty(pairingCode)
+                    ? "Pairing pending: the Remote Agent will redeem the code within a few seconds (codes expire after 10 minutes)."
+                    : (!string.IsNullOrEmpty(deviceId) && !string.IsNullOrEmpty(credential)
+                        ? $"Paired with {relayUrl}. This PC appears in the web app device list."
+                        : "Not paired.");
+        }
+
+        private void RemotePair_Click(object sender, RoutedEventArgs e)
+        {
+            string relayUrl = RemoteRelayUrlBox.Text.Trim().TrimEnd('/');
+            string pairingCode = RemotePairingCodeBox.Text.Trim();
+            if (!Uri.TryCreate(relayUrl, UriKind.Absolute, out Uri? uri) ||
+                (uri.Scheme != "https" && uri.Scheme != "http"))
+            {
+                RemoteStatusText.Text = "Enter a valid relay address, e.g. https://relay.example.com";
+                return;
+            }
+            if (string.IsNullOrEmpty(pairingCode))
+            {
+                RemoteStatusText.Text = "Enter the one-time pairing code from the web app.";
+                return;
+            }
+
+            var json = LoadRemoteAgentJson();
+            json["relayUrl"] = relayUrl;
+            json["pairingCode"] = pairingCode;
+            json["deviceName"] = Environment.MachineName;
+            SaveRemoteAgentJson(json);
+            RemotePairingCodeBox.Text = string.Empty;
+            LoadRemoteEnrollment();
+        }
+
+        private void RemoteUnpair_Click(object sender, RoutedEventArgs e)
+        {
+            // Local unpair: clear credential + code so the agent stops
+            // connecting. Also unpair in the web app to revoke relay-side.
+            var json = LoadRemoteAgentJson();
+            json["pairingCode"] = string.Empty;
+            json["deviceId"] = string.Empty;
+            json["credentialProtected"] = string.Empty;
+            json["relayPublicKeyPem"] = string.Empty;
+            SaveRemoteAgentJson(json);
+            LoadRemoteEnrollment();
         }
 
         private async void LockoutSwitch_Toggled(object sender, RoutedEventArgs e)

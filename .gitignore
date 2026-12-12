@@ -74,3 +74,9 @@ SecureAppLocker.UI/Assets/Square150x150Logo.png
 SecureAppLocker.UI/Assets/Wide310x150Logo.png
 SecureAppLocker.UI/Assets/SplashScreen.png
 /screenshots/
+
+# Relay runtime state (accounts/devices/signing key — never commit)
+relay-data/
+SecureAppLocker.Relay/data/
+signing-key.pem
+remote-agent.json

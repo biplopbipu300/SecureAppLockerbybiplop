@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#4f46e5">
+<title>SecureAppLocker Remote</title>
+<meta name="description" content="Lock and unlock your paired Windows devices from anywhere.">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark" aria-hidden="true"></span>SecureAppLocker</div>
+  <div class="topbar-actions">
+    <span id="whoami" class="whoami" hidden></span>
+    <button id="logoutBtn" class="btn btn-ghost" hidden>Sign out</button>
+  </div>
+</header>
+
+<main class="container">
+  <!-- First-run setup / login -->
+  <section id="authView" class="auth-card" hidden>
+    <h1 id="authTitle">Sign in</h1>
+    <p id="authSubtitle" class="muted">Remote control for your paired Windows devices.</p>
+    <form id="authForm" autocomplete="on">
+      <label>Username
+        <input id="authUsername" name="username" autocomplete="username" required
+               autocapitalize="none" spellcheck="false">
+      </label>
+      <label>Password
+        <input id="authPassword" name="password" type="password" required
+               autocomplete="current-password">
+      </label>
+      <p id="authError" class="error" role="alert" hidden></p>
+      <button id="authSubmit" class="btn btn-primary btn-big" type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <!-- Main app -->
+  <section id="appView" hidden>
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button class="tab is-active" data-tab="devices" role="tab">Devices</button>
+      <button class="tab" data-tab="pair" role="tab" data-admin-only hidden>Pair device</button>
+      <button class="tab" data-tab="users" role="tab" data-admin-only hidden>Users</button>
+      <button class="tab" data-tab="audit" role="tab">Activity</button>
+    </nav>
+
+    <div id="tab-devices" class="tab-panel">
+      <div class="panel-head">
+        <h2>Your devices</h2>
+        <button id="lockAllBtn" class="btn btn-danger">Lock all</button>
+      </div>
+      <p id="devicesEmpty" class="empty" hidden>
+        No devices yet. <span data-admin-only hidden>Use “Pair device” to add a Windows PC.</span>
+      </p>
+      <div id="deviceList" class="device-grid" aria-live="polite"></div>
+    </div>
+
+    <div id="tab-pair" class="tab-panel" hidden>
+      <h2>Pair a Windows device</h2>
+      <p class="muted">Generate a one-time code, then enter it with this relay's
+        address in SecureAppLocker Manager → Protection → Remote Access on the PC.
+        Codes expire in 10 minutes and work once.</p>
+      <form id="pairForm" class="card form-card">
+        <label>Assign device to
+          <select id="pairOwner"></select>
+        </label>
+        <fieldset class="perms">
+          <legend>Permissions for that user</legend>
+          <label class="check"><input type="checkbox" id="pairCanView" checked> View status</label>
+          <label class="check"><input type="checkbox" id="pairCanLock" checked> Lock</label>
+          <label class="check"><input type="checkbox" id="pairCanUnlock"> Unlock (with device master password)</label>
+        </fieldset>
+        <button class="btn btn-primary btn-big" type="submit">Generate pairing code</button>
+      </form>
+      <div id="pairResult" class="card pair-result" hidden>
+        <div class="muted">Pairing code</div>
+        <div id="pairCode" class="pair-code"></div>
+        <div id="pairExpiry" class="muted"></div>
+      </div>
+    </div>
+
+    <div id="tab-users" class="tab-panel" hidden>
+      <h2>Users</h2>
+      <div id="userList" class="stack"></div>
+      <form id="createUserForm" class="card form-card">
+        <h3>Add user</h3>
+        <label>Username
+          <input id="newUsername" required autocapitalize="none" spellcheck="false">
+        </label>
+        <label>Temporary password (min. 10 characters)
+          <input id="newUserPassword" type="password" required autocomplete="new-password">
+        </label>
+        <label>Role
+          <select id="newUserRole">
+            <option value="User">User</option>
+            <option value="Admin">Admin</option>
+          </select>
+        </label>
+        <button class="btn btn-primary" type="submit">Create user</button>
+      </form>
+    </div>
+
+    <div id="tab-audit" class="tab-panel" hidden>
+      <div class="panel-head">
+        <h2>Activity</h2>
+        <button id="refreshAuditBtn" class="btn btn-ghost">Refresh</button>
+      </div>
+      <div id="auditList" class="stack"></div>
+    </div>
+  </section>
+</main>
+
+<!-- Unlock sheet -->
+<div id="unlockSheet" class="sheet-backdrop" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="unlockTitle">
+    <h2 id="unlockTitle">Unlock device</h2>
+    <p class="muted">Enter the master password set on that PC. It is verified
+      on the PC itself and never stored by the relay.</p>
+    <form id="unlockForm">
+      <label>Device master password
+        <input id="unlockPassword" type="password" required autocomplete="off">
+      </label>
+      <div class="muted small">Unlock for</div>
+      <div class="chips" id="durationChips" role="radiogroup" aria-label="Unlock duration">
+        <button type="button" class="chip" data-minutes="5">5 min</button>
+        <button type="button" class="chip is-active" data-minutes="15">15 min</button>
+        <button type="button" class="chip" data-minutes="30">30 min</button>
+        <button type="button" class="chip" data-minutes="60">1 hour</button>
+      </div>
+      <p id="unlockError" class="error" role="alert" hidden></p>
+      <div class="sheet-actions">
+        <button type="button" id="unlockCancel" class="btn btn-ghost btn-big">Cancel</button>
+        <button type="submit" id="unlockSubmit" class="btn btn-primary btn-big">Unlock</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script src="/app.js" defer></script>
+</body>
+</html>

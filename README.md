@@ -38,16 +38,28 @@ Binary icons are not stored in git; they are generated at build time by
   setting a master password and recovery code, with protection off
   until then.
 
+- **Remote lock/unlock from anywhere (phase 3):** a cloud relay
+  (`SecureAppLocker.Relay`, ASP.NET Core + Docker, see
+  [docs/RELAY-DEPLOY.md](docs/RELAY-DEPLOY.md)) serves a dedicated
+  installable web app (PWA) and routes ECDSA-signed, 60-second
+  commands to paired Windows PCs running `SecureAppLocker.RemoteAgent`
+  (outbound connection only, no inbound ports). Pairing is a one-time
+  code from the web app entered in Manager → Protection → Remote
+  Access. Locking is one tap (per device or lock-all); unlocking
+  requires that PC's master password, verified on the PC with the
+  usual failed-attempt lockout — the relay never stores it and cannot
+  unlock by itself.
+- **User management (phase 3):** the owner is admin; admins create
+  users, assign devices, and set per-user view/lock/unlock
+  permissions. Every remote action is audit-logged.
+
 **Roadmap**
 
-- Remote lock/unlock from anywhere via a dedicated web app that pairs
-  (QR / one-time code) with multiple Windows devices, with a device list
-  and per-device or lock-all controls. Locking is one tap; unlocking
-  requires the master password, verified on the PC.
 - A proper Windows installer for installing on Windows devices
-  (service registration, ACLs, autostart, uninstall protection).
-- User management with an admin (the owner) who manages paired devices
-  and users; standard users stay locked out of settings.
+  (service + Remote Agent registration, ACLs, autostart, enrollment
+  code during install, uninstall protection).
+- QR pairing, passkey login, and encrypting unlock payloads to a
+  per-device key so even a compromised relay cannot observe them.
 - Super clean, fast, beautiful UI/UX throughout (native WinUI 3 on
   Windows, lean installable web app for remote control).
 

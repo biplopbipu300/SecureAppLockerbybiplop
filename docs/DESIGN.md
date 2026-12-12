@@ -244,3 +244,34 @@ Phase 2 hardening before remote unlock or admin deployment:
   SYSTEM+UI only) — planned with the remote-agent work, not done here.
   Process-identity spoofing and the polling race also remain as
   documented upstream limitations.
+
+### Phase 3 remote — implemented (2026-12-12, pending Windows/CI verification)
+Vertical slice built: `SecureAppLocker.Protocol` (net10.0 DTOs,
+PBKDF2, ECDSA command signing), `SecureAppLocker.Relay` (ASP.NET Core
+net10.0, Linux/Docker; cookie-session auth, admin/user management with
+per-device assignments+permissions, one-time 10-min pairing codes,
+SignalR device hub, SSE live status for the PWA, audit log, JSON-file
+store in a data directory — single instance by design),
+`SecureAppLocker.RemoteAgent` (Windows service
+SecureAppLockerRemoteAgent; enrollment file
+%ProgramData%\SecureAppLocker\remote-agent.json written by Manager's
+new Protection → Remote Access card; DPAPI-protected credential,
+pinned relay signing key, reconnect/backoff, status reporting), PWA
+in Relay/wwwroot (vanilla, ~34 KB shell, installable, offline shell
+cache; API never cached), service commands REMOTE_LOCK_NOW /
+REMOTE_UNLOCK|minutes|password (timed REMOTE_GLOBAL_UNLOCK honored
+regardless of UnlockMode; wiped by lock/hotkey/session-lock), relay
+Dockerfile + docker-compose + docs/RELAY-DEPLOY.md.
+
+Decisions/deviations from the sketch above:
+- Pairing is admin-generated code -> agent redemption (device
+  credential + pinned relay ECDSA public key), not per-PC keypairs /
+  QR yet. QR can wrap the same code later; payload encryption to a
+  device key remains the stronger future phase.
+- Unlock password transits relay->agent inside the signed envelope
+  over TLS; relay never stores/logs it; service verifies + lockout.
+- Web live updates use SSE, not SignalR JS (shell-size budget).
+- Relay storage is a JSON file, not SQLite: simplest robust option
+  at single-admin scale; exactly one instance per data directory.
+- Passkey/WebAuthn login not yet; password + rate limit + Secure
+  HttpOnly SameSite=Strict session cookie for now.

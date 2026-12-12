@@ -600,9 +600,11 @@ namespace SecureAppLocker.Service
 				}
 				catch { }
 
-				bool isGlobalUnlocked = string.Equals(_appConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase) &&
+				bool isGlobalUnlocked = (string.Equals(_appConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase) &&
 										_authCache.TryGetValue("GLOBAL_UNLOCK", out DateTime globalExpiry) &&
-										DateTime.Now < globalExpiry;
+										DateTime.Now < globalExpiry) ||
+										(_authCache.TryGetValue("REMOTE_GLOBAL_UNLOCK", out DateTime remoteExpiry) &&
+										DateTime.Now < remoteExpiry);
 
 				bool isAppUnlocked = _authCache.TryGetValue(appKey, out DateTime appExpiry) &&
 									 DateTime.Now < appExpiry;
@@ -990,7 +992,7 @@ namespace SecureAppLocker.Service
 									return;
 								}
 
-								if (request == "LOCK_NOW")
+								if (request == "LOCK_NOW" || request == "REMOTE_LOCK_NOW")
 								{
 									var currentConfig = _appConfig;
 									if (currentConfig.PausedUntilUtc.HasValue)
@@ -1011,10 +1013,10 @@ namespace SecureAppLocker.Service
 									_safePids.Clear();
 									NotifyTrayStatusChanged();
 									NotifyManagerPauseCleared();
-									_logger.LogInformation("Manual Lock Now triggered from tray.");
+									_logger.LogInformation(request == "REMOTE_LOCK_NOW" ? "Lock Now triggered remotely via relay." : "Manual Lock Now triggered from tray.");
 									if (currentConfig.EnableLogging)
 									{
-										LogManager.WriteLog("LOCK_NOW", "ALL", "Protection manually re-armed from tray.");
+										LogManager.WriteLog(request == "REMOTE_LOCK_NOW" ? "REMOTE_LOCK_NOW" : "LOCK_NOW", "ALL", request == "REMOTE_LOCK_NOW" ? "Protection re-armed remotely via relay." : "Protection manually re-armed from tray.");
 									}
 
 									if (pipeServer.IsConnected)
@@ -1029,7 +1031,50 @@ namespace SecureAppLocker.Service
 								{
 									string command = request.Substring(0, separatorIndex);
 
-									if (command == "UNLOCK" || command == "UNLOCK_SILENT")
+									if (command == "REMOTE_UNLOCK")
+							{
+								// Remote unlock (via RemoteAgent + relay). The master
+								// password is verified here, in the service, with the
+								// same failed-attempt lockout as the local prompt.
+								// Grants a timed global unlock regardless of UnlockMode;
+								// LOCK_NOW / hotkey / session lock wipe it (auth cache).
+								var parts = request.Split('|', 3);
+								if (parts.Length >= 3)
+								{
+									int minutes = int.TryParse(parts[1], out int parsedMinutes)
+										? Math.Clamp(parsedMinutes, 1, 240) : 5;
+									string password = parts[2];
+									var currentConfig = _appConfig;
+
+									int lockoutSec = GetRemainingLockoutSeconds(currentConfig);
+									if (lockoutSec > 0)
+									{
+										if (pipeServer.IsConnected) await writer.WriteLineAsync($"LOCKED_OUT|{lockoutSec}");
+										return;
+									}
+
+									if (VerifyMasterPassword(currentConfig, password))
+									{
+										ResetLockoutState();
+										_authCache["REMOTE_GLOBAL_UNLOCK"] = DateTime.Now.AddMinutes(minutes);
+										NotifyTrayStatusChanged();
+										_logger.LogInformation($"Remote global unlock granted for {minutes} minutes.");
+										if (currentConfig.EnableLogging) LogManager.WriteLog("REMOTE_UNLOCK", "ALL", $"Timeout: {minutes}m");
+										if (pipeServer.IsConnected) await writer.WriteLineAsync("SUCCESS");
+									}
+									else
+									{
+										var (lockedOut, value) = RecordFailedAttempt(currentConfig, "REMOTE_UNLOCK");
+										string reply = lockedOut
+											? $"LOCKED_OUT|{value}"
+											: (value > 0 ? $"INVALID|{value}" : "INVALID");
+										if (pipeServer.IsConnected) await writer.WriteLineAsync(reply);
+										_logger.LogWarning("Invalid remote unlock password attempt.");
+										if (currentConfig.EnableLogging) LogManager.WriteLog("INVALID_PASSWORD", "REMOTE_UNLOCK", "Wrong master password entered remotely.");
+									}
+								}
+							}
+							else if (command == "UNLOCK" || command == "UNLOCK_SILENT")
 									{
 										bool isSilent = command == "UNLOCK_SILENT";
 										var parts = request.Split('|', 3);
@@ -1422,6 +1467,13 @@ namespace SecureAppLocker.Service
 				DateTime.Now < globalExpiry)
 			{
 				globalUntilMs = new DateTimeOffset(globalExpiry.ToUniversalTime()).ToUnixTimeMilliseconds();
+			}
+			if (currentConfig.IsActive &&
+				_authCache.TryGetValue("REMOTE_GLOBAL_UNLOCK", out DateTime remoteExpiry) &&
+				DateTime.Now < remoteExpiry)
+			{
+				long remoteUntilMs = new DateTimeOffset(remoteExpiry.ToUniversalTime()).ToUnixTimeMilliseconds();
+				globalUntilMs = Math.Max(globalUntilMs, remoteUntilMs);
 			}
 
 			string langCode = LocalizationManager.NormalizeCode(currentConfig.Language);

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Cross-platform (no Windows targeting): shared by the Relay
+       (Linux/Docker), the Windows RemoteAgent, and tests.
+       SecureAppLocker.Core stays Windows-targeted (DPAPI, WinUI-adjacent
+       helpers), so anything the relay needs lives here instead. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>SecureAppLocker.Protocol</RootNamespace>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,27 @@
+# SecureAppLocker Relay — single instance (by design; see
+# docs/RELAY-DEPLOY.md). Put a TLS-terminating reverse proxy
+# (Caddy/nginx/Fly.io) in front; do not expose plain HTTP publicly.
+services:
+  relay:
+    build:
+      context: .
+      dockerfile: SecureAppLocker.Relay/Dockerfile
+    image: secureapplocker-relay
+    restart: unless-stopped
+    environment:
+      # Set to "true" ONLY when this port is reachable exclusively
+      # through your TLS proxy (trusts X-Forwarded-For/-Proto).
+      RELAY_TRUST_PROXY: "false"
+      # Optional: pin the command-signing key instead of the
+      # generated /data/signing-key.pem (PEM, \n-escaped).
+      # RELAY_SIGNING_KEY_PEM: "-----BEGIN EC PRIVATE KEY-----\n...\n-----END EC PRIVATE KEY-----"
+    ports:
+      # Localhost only by default; your proxy forwards to it.
+      # Remove the 127.0.0.1 prefix only if a platform (Fly.io)
+      # terminates TLS and routes to this port directly.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - relay-data:/data
+
+volumes:
+  relay-data:

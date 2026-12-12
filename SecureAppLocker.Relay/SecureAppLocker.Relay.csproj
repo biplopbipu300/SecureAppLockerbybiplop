@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- Cloud relay: ASP.NET Core, plain net10.0 (no Windows targeting)
+       so it builds/runs on Linux and in Docker. SignalR server is part
+       of the ASP.NET Core shared framework; no extra packages needed. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>SecureAppLocker.Relay</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SecureAppLocker.Protocol\SecureAppLocker.Protocol.csproj" />
+  </ItemGroup>
+
+</Project>
