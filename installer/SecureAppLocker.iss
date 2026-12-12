@@ -46,7 +46,9 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion={#MyAppVersion}
+; Fixed quad version: CI date versions (0.1.261212) exceed the 65535
+; per-part limit for Windows version resources.
+VersionInfoVersion=1.0.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoCompany={#MyAppPublisher}
 ; Fixed install dir under Program Files, deliberately not user-selectable:
