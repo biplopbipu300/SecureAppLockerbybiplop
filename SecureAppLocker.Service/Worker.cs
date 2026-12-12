@@ -417,7 +417,7 @@ namespace SecureAppLocker.Service
 						bool inheritsImmunity = false;
 						int parentId = GetParentProcessId(p);
 						
-						if (parentId > 0 && _approvedPids.TryGetValue(parentId, out string parentAppKey))
+						if (parentId > 0 && _approvedPids.TryGetValue(parentId, out string? parentAppKey))
 						{
 							if (parentAppKey == "TRUSTED_RUN_ROOT" || parentAppKey == "TRUSTED_CHILD")
 							{
