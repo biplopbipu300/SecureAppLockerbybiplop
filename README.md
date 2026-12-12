@@ -53,11 +53,23 @@ Binary icons are not stored in git; they are generated at build time by
   users, assign devices, and set per-user view/lock/unlock
   permissions. Every remote action is audit-logged.
 
+- **Windows installer (phase 4):** Inno Setup script
+  (`installer/SecureAppLocker.iss`, see
+  [docs/INSTALLER.md](docs/INSTALLER.md)) installing Service, Manager,
+  UI and RemoteAgent to Program Files, registering both services as
+  SYSTEM auto-start with restart-on-failure, locking
+  `%ProgramData%\SecureAppLocker` to SYSTEM + Administrators,
+  autostarting the UI companion for all users, adding Start Menu /
+  "Run via SecureAppLocker" context-menu entries, and accepting
+  silent enrollment (`/ENROLL=<code> /RELAYURL=<url>`) for deploying
+  to several PCs. Implemented, pending first ISCC/CI build and
+  clean-VM verification.
+
 **Roadmap**
 
-- A proper Windows installer for installing on Windows devices
-  (service + Remote Agent registration, ACLs, autostart, enrollment
-  code during install, uninstall protection).
+- Service-verified uninstall password (uninstall currently requires
+  administrator; see docs/INSTALLER.md for why a fake check was not
+  shipped) and code signing to remove SmartScreen warnings.
 - QR pairing, passkey login, and encrypting unlock payloads to a
   per-device key so even a compromised relay cannot observe them.
 - Super clean, fast, beautiful UI/UX throughout (native WinUI 3 on
@@ -87,7 +99,7 @@ To combat this, the **System Tools Hardening** feature allows you to comprehensi
 
 While the core background service is designed to trigger a system BSOD if forcefully terminated (neutralizing brute-force process kills), an administrator could normally bypass this defense by gracefully stopping the service via Task Manager or `services.msc`. By placing all of these administrative tools behind the Master Password, System Tools Hardening effectively seals off these vulnerabilities. With these tools secured, booting Windows into Safe Mode (which prevents third-party services from starting) remains the only viable bypass route for a local administrator.
 
-*(Note: We have mitigated the standard Control Panel uninstallation bypass by implementing an independent, SHA-1 hashed uninstall password requirement during the setup phase).*
+*(Note: uninstalling requires administrator rights. A service-verified uninstall password is planned; this build does not have one — see docs/INSTALLER.md.)*
 
 **USE CASES:**
 * **✓** Parental controls (Highly effective if the child uses a Standard Windows account)
@@ -133,7 +145,7 @@ While the core background service is designed to trigger a system BSOD if forcef
 
 ### Initial Setup & Installation
 1. **Download:** Grab the latest installer from the **Releases** page.
-2. **Install & Secure:** Run the setup. **Crucial:** During installation, you will be required to set an *Uninstall Password*. Keep this safe! This step also installs the UI components and registers the `SecureAppLocker` background service with Windows.
+2. **Install:** Run the setup as administrator. It installs the UI components and registers the `SecureAppLockerService` and `SecureAppLockerRemoteAgent` background services with Windows. Optionally pair the PC during install with a one-time code from the web app (or later in Manager). There is no uninstall password in this build; uninstalling requires administrator rights.
 3. **First Launch:** Open **SecureAppLocker Manager** from your Start menu (it runs elevated). There is **no default password**: first launch forces you to set a master password and shows a generated recovery key — save that key somewhere safe offline.
 4. **Add Protected Apps:** Protection is **OFF** until you turn the Master Protection Switch on. Use **Select from Start Menu...** to pick installed Win32 apps from a searchable list, or click **Browse & Add Executable...** to add any `.exe` manually. The manager automatically reads the executable's internal metadata for accurate tracking.
 

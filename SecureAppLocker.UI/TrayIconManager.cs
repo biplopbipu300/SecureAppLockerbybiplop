@@ -723,9 +723,15 @@ namespace SecureAppLocker.UI
 				if (await TryActivateExistingManagerAsync())
 					return;
 
-				string managerPath = Path.Combine(AppContext.BaseDirectory, "SecureAppLocker.Manager.exe");
+				// Installed layout puts each app in its own subfolder
+				// ({app}\UI, {app}\Manager); portable/test layouts keep
+				// them side by side. Probe both.
+				string managerPath = Path.Combine(AppContext.BaseDirectory, "..", "Manager", "SecureAppLocker.Manager.exe");
+				if (!File.Exists(managerPath))
+					managerPath = Path.Combine(AppContext.BaseDirectory, "SecureAppLocker.Manager.exe");
 				if (!File.Exists(managerPath))
 					return;
+				managerPath = Path.GetFullPath(managerPath);
 
 				try
 				{

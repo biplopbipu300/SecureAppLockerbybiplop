@@ -275,3 +275,31 @@ Decisions/deviations from the sketch above:
   at single-admin scale; exactly one instance per data directory.
 - Passkey/WebAuthn login not yet; password + rate limit + Secure
   HttpOnly SameSite=Strict session cookie for now.
+
+
+### Phase 4 installer — implemented (2026-12-12, pending ISCC/CI + VM verification)
+Inno Setup 6 script `installer/SecureAppLocker.iss` + `docs/INSTALLER.md`:
+installs Service/Manager/UI/RemoteAgent to fixed
+`{autopf}\SecureAppLocker` subfolders (x64, admin, no directory page —
+SYSTEM binaries must never live in a user-writable path), registers
+SecureAppLockerService + SecureAppLockerRemoteAgent as SYSTEM
+auto-start with restart-on-failure, `%ProgramData%\SecureAppLocker`
+ACL'd to SYSTEM+Administrators only (verified: UI never reads it,
+Manager is elevated, services are SYSTEM), UI autostart for all users
+(HKLM Run), Start Menu + optional desktop shortcut, "Run via
+SecureAppLocker" Explorer verb (UI already implements --trusted-run),
+optional wizard enrollment page + silent `/ENROLL=`/`/RELAYURL=`
+(writes remote-agent.json, code never logged), upgrade-in-place via
+fixed AppId with service stop/start sequencing and config/pairing
+preserved, uninstall stops/deletes services and asks (or `/PURGE`)
+about deleting ProgramData. Tray "Open Manager" now probes the
+installed `..\Manager` subfolder layout as well as side-by-side.
+Deviations: no uninstall password yet — no safe verifier exists
+(installer-side hash check would be a weaker password oracle);
+uninstall requires admin, service-verified check is future work.
+Unsigned installer -> SmartScreen warning until code signing.
+Self-contained publish (~248 MB installed) kept deliberately;
+framework-dependent/single-file/trimming trade-offs in INSTALLER.md
+(trimming rejected for WinUI). CI needs an ISCC step (choco install
+innosetup if missing — not guaranteed preinstalled on windows-latest);
+exact YAML in docs/INSTALLER.md.

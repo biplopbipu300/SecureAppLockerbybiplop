@@ -80,3 +80,6 @@ relay-data/
 SecureAppLocker.Relay/data/
 signing-key.pem
 remote-agent.json
+
+# Inno Setup installer output
+installer/Output/
