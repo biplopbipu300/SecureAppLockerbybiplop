@@ -4,7 +4,8 @@
   --bg: #f6f7fb; --surface: #ffffff; --surface-2: #eef0f7;
   --text: #14161f; --muted: #5b6070; --border: #e2e5f0;
   --accent: #4f46e5; --accent-2: #0d9488; --on-accent: #ffffff;
-  --danger: #dc2626; --ok: #059669; --warn: #d97706;
+  --danger: #b91c1c; --on-danger: #ffffff;
+  --ok: #047857; --warn: #b45309;
   --radius: 16px; --shadow: 0 8px 30px rgba(20, 22, 31, .08);
 }
 @media (prefers-color-scheme: dark) {
@@ -12,11 +13,20 @@
     --bg: #0d0f16; --surface: #171a26; --surface-2: #1f2334;
     --text: #f2f3f8; --muted: #9aa0b4; --border: #262b40;
     --accent: #818cf8; --accent-2: #2dd4bf; --on-accent: #10121c;
-    --danger: #f87171; --ok: #34d399; --warn: #fbbf24;
+    --danger: #f87171; --on-danger: #1c0a0a;
+    --ok: #34d399; --warn: #fbbf24;
     --shadow: 0 8px 30px rgba(0, 0, 0, .35);
   }
 }
 * { box-sizing: border-box; }
+/* Author display rules (e.g. .sheet-backdrop{display:flex}) would
+   otherwise override the UA [hidden] rule and pin sheets open. */
+[hidden] { display: none !important; }
+:root { color-scheme: light dark; }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
 html, body { margin: 0; padding: 0; }
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
@@ -34,7 +44,9 @@ h3 { margin: 0 0 .5rem; font-size: 1rem; }
 .topbar {
   position: sticky; top: 0; z-index: 10;
   display: flex; align-items: center; justify-content: space-between;
-  padding: .8rem 1rem; background: color-mix(in srgb, var(--bg) 85%, transparent);
+  padding: .8rem max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+  background: color-mix(in srgb, var(--bg) 85%, transparent);
   backdrop-filter: blur(12px); border-bottom: 1px solid var(--border);
 }
 .brand { font-weight: 700; display: flex; align-items: center; gap: .55rem; }
@@ -49,9 +61,18 @@ h3 { margin: 0 0 .5rem; font-size: 1rem; }
   border-top-width: 5px;
 }
 .topbar-actions { display: flex; align-items: center; gap: .6rem; }
-.whoami { color: var(--muted); font-size: .9rem; }
+.whoami {
+  color: var(--muted); font-size: .9rem; max-width: 38vw;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+@media (max-width: 480px) { .whoami { display: none; } }
 
-.container { max-width: 880px; margin: 0 auto; padding: 1.1rem 1rem 3rem; }
+.container {
+  max-width: 880px; margin: 0 auto;
+  padding: 1.1rem max(1rem, env(safe-area-inset-left))
+    calc(3rem + env(safe-area-inset-bottom))
+    max(1rem, env(safe-area-inset-right));
+}
 
 .auth-card, .card {
   background: var(--surface); border: 1px solid var(--border);
@@ -66,7 +87,7 @@ input, select {
   background: var(--surface-2); border: 1px solid var(--border);
   border-radius: 12px; padding: .8rem .9rem; min-height: 48px; width: 100%;
 }
-input:focus, select:focus, button:focus-visible {
+input:focus, select:focus, button:focus-visible, summary:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
 form { display: grid; gap: 1rem; }
@@ -83,7 +104,7 @@ label.check input { width: 22px; height: 22px; min-height: 0; accent-color: var(
 .btn:active { transform: scale(.98); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn-primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
-.btn-danger { background: var(--danger); border-color: transparent; color: #fff; }
+.btn-danger { background: var(--danger); border-color: transparent; color: var(--on-danger); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .btn-big { min-height: 54px; font-size: 1.02rem; width: 100%; }
 .sheet-actions .btn-big { width: auto; flex: 1; }
@@ -107,7 +128,7 @@ label.check input { width: 22px; height: 22px; min-height: 0; accent-color: var(
   display: grid; gap: .8rem;
 }
 .device-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .8rem; }
-.device-name { font-weight: 700; font-size: 1.08rem; overflow-wrap: anywhere; }
+.device-name { font-weight: 700; font-size: 1.08rem; margin: 0; overflow-wrap: anywhere; }
 .device-meta { color: var(--muted); font-size: .86rem; }
 .pill {
   font-size: .78rem; font-weight: 700; border-radius: 999px;
@@ -122,13 +143,19 @@ label.check input { width: 22px; height: 22px; min-height: 0; accent-color: var(
 .device-actions { display: flex; gap: .6rem; }
 .device-actions .btn { flex: 1; }
 .device-manage { border-top: 1px solid var(--border); padding-top: .8rem; display: grid; gap: .7rem; }
-.device-manage summary { cursor: pointer; color: var(--muted); font-weight: 600; min-height: 32px; }
+.device-manage summary {
+  cursor: pointer; color: var(--muted); font-weight: 600;
+  min-height: 44px; display: flex; align-items: center;
+}
 
 .pair-result { text-align: center; margin-top: 1rem; }
 .pair-code {
-  font-size: 2.2rem; font-weight: 800; letter-spacing: .18em;
+  font-size: clamp(1.6rem, 9vw, 2.2rem); font-weight: 800;
+  letter-spacing: .14em; overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums; margin: .4rem 0;
 }
+.pair-code-expired { color: var(--muted); text-decoration: line-through; }
+.pair-result .btn { margin-top: .8rem; }
 
 .stack { display: grid; gap: .7rem; margin-top: 1rem; }
 .row-card {
@@ -137,7 +164,7 @@ label.check input { width: 22px; height: 22px; min-height: 0; accent-color: var(
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
 }
 .row-actions { display: flex; gap: .4rem; flex-wrap: wrap; justify-content: flex-end; }
-.row-actions .btn { min-height: 42px; padding: .45rem .8rem; font-size: .9rem; }
+.row-actions .btn { min-height: 44px; padding: .45rem .8rem; font-size: .9rem; }
 .audit-action { font-weight: 600; }
 .audit-meta { color: var(--muted); font-size: .84rem; }
 
@@ -148,6 +175,7 @@ label.check input { width: 22px; height: 22px; min-height: 0; accent-color: var(
 }
 .sheet {
   background: var(--surface); width: 100%; max-width: 480px;
+  max-height: calc(100dvh - env(safe-area-inset-top)); overflow-y: auto;
   border-radius: 22px 22px 0 0; padding: 1.5rem 1.4rem calc(1.4rem + env(safe-area-inset-bottom));
   animation: sheet-in .22s ease;
 }
@@ -173,6 +201,11 @@ label.check input { width: 22px; height: 22px; min-height: 0; accent-color: var(
   text-align: center;
 }
 @media (prefers-reduced-motion: reduce) {
-  .sheet { animation: none; }
-  .btn { transition: none; }
+  *, *::before, *::after {
+    animation: none !important; transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (prefers-contrast: more) {
+  :root { --muted: var(--text); --border: var(--muted); }
 }

@@ -36,6 +36,16 @@ namespace SecureAppLocker.Core
                     Details = details
                 };
 
+                // Rotate at ~5 MB so a long-running service cannot
+                // fill the disk with audit lines.
+                try
+                {
+                    var existing = new FileInfo(logPath);
+                    if (existing.Exists && existing.Length > 5 * 1024 * 1024)
+                        File.Move(logPath, logPath + ".1", overwrite: true);
+                }
+                catch { }
+
                 string jsonLine = JsonSerializer.Serialize(entry, ConfigManager.JsonOptions);
                 
                 // Use a lock-free or file-share-aware append
@@ -57,8 +67,12 @@ namespace SecureAppLocker.Core
                 var fInfo = new FileInfo(path);
                 var fSecurity = fInfo.GetAccessControl();
                 
-                // Protect from inheritance
+                // Protect from inheritance and purge pre-existing
+                // explicit ACEs (e.g. from a pre-created folder).
                 fSecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                foreach (FileSystemAccessRule rule in fSecurity.GetAccessRules(
+                    includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
+                    fSecurity.RemoveAccessRule(rule);
 
                 var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
                 var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);

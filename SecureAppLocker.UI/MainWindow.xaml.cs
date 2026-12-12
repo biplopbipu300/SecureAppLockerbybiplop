@@ -167,7 +167,7 @@ namespace SecureAppLocker.UI
 
 		private void ApplyLocalization()
 		{
-			this.Title = LocalizationManager.T("Prompt.WindowTitle", "Windows Security");
+			this.Title = LocalizationManager.T("Prompt.WindowTitle", "SecureAppLocker");
 			PromptTitleText.Text = LocalizationManager.T("Prompt.Title", "First, verify the master password.");
 			PasswordLabelText.Text = LocalizationManager.T("Prompt.PasswordLabel", "Password");
 			CapsLockWarningText.Text = LocalizationManager.T("Prompt.CapsLockOn", "Caps Lock is on");
@@ -522,11 +522,18 @@ namespace SecureAppLocker.UI
 				using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
 				await client.ConnectAsync(2000, cancellationToken);
 
+				// The master password rides this pipe: refuse to send
+				// it to a squatter on the pipe name.
+				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+					return null;
+
 				using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
 				using var reader = new StreamReader(client, leaveOpen: true);
 
-				await writer.WriteLineAsync(request);
-				response = await reader.ReadLineAsync(cancellationToken);
+				using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+				timeout.CancelAfter(TimeSpan.FromSeconds(15));
+				await writer.WriteLineAsync(request.AsMemory(), timeout.Token);
+				response = await reader.ReadLineAsync(timeout.Token);
 			}
 			catch
 			{
@@ -789,6 +796,8 @@ namespace SecureAppLocker.UI
 					using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.Out);
 					// Fast connection attempt, fails gracefully
 					await client.ConnectAsync(2000);
+					if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+						return;
 
 					using var writer = new StreamWriter(client);
 					writer.AutoFlush = true;

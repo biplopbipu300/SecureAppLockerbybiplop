@@ -14,6 +14,7 @@ namespace SecureAppLocker.UI
 	{
 		private MainWindow? _mainWindow;
 		private TrayIconManager? _trayIconManager;
+		private static System.Threading.Mutex? _instanceMutex;
 
 		public App()
 		{
@@ -36,6 +37,16 @@ namespace SecureAppLocker.UI
 
 			if (!isManualRun)
 			{
+				// One persistent tray/prompt instance per session:
+				// duplicates fight over the trigger pipe and hotkey.
+				_instanceMutex = new System.Threading.Mutex(
+					true, "Local\\SecureAppLockerUI", out bool createdNew);
+				if (!createdNew)
+				{
+					Environment.Exit(0);
+					return;
+				}
+
 				_mainWindow.IsPersistentInstance = true;
 				_mainWindow.AppWindow.Hide();
 				_trayIconManager = new TrayIconManager(dispatcherQueue);
@@ -79,15 +90,20 @@ namespace SecureAppLocker.UI
 					using var server = NamedPipeServerStreamAcl.Create(
 						"SecureAppLocker_TriggerPipe",
 						PipeDirection.In,
-						NamedPipeServerStream.MaxAllowedServerInstances,
+						1,
 						PipeTransmissionMode.Message,
-						PipeOptions.Asynchronous,
+						PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
 						0, 0, pipeSecurity);
 
 					await server.WaitForConnectionAsync();
 
 					using var reader = new StreamReader(server);
-					string? message = await reader.ReadLineAsync();
+					using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+					char[] buffer = new char[4096];
+					int read = await reader.ReadAsync(buffer.AsMemory(), readTimeout.Token);
+					string? message = read > 0
+						? new string(buffer, 0, read).Trim()
+						: null;
 
 					if (!string.IsNullOrEmpty(message) && message.StartsWith("TRAY_STATUS|"))
 					{
@@ -96,7 +112,7 @@ namespace SecureAppLocker.UI
 					}
 					else if (!string.IsNullOrEmpty(message) && message.StartsWith("TRIGGER|"))
 					{
-						var parts = message.Split('|');
+						var parts = message.Split('|', 3);
 						if (parts.Length >= 3)
 						{
 							string appKey = parts[1];
@@ -138,15 +154,27 @@ namespace SecureAppLocker.UI
 				}
 				catch (Exception ex)
 				{
-					File.AppendAllText("ui_crash.log", $"[{DateTime.Now}] Exception: {ex}\n");
+					File.AppendAllText(CrashLogPath(), $"[{DateTime.Now}] Exception: {ex}\n");
 					await Task.Delay(500);
 				}
 			}
 		}
 		
+		private static string CrashLogPath()
+		{
+			// Program Files is not writable by the interactive user;
+			// the old relative path silently failed (or landed in an
+			// arbitrary working directory).
+			string dir = Path.Combine(
+				Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+				"SecureAppLocker");
+			Directory.CreateDirectory(dir);
+			return Path.Combine(dir, "ui_crash.log");
+		}
+
 		private void App_UnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
 		{
-			File.AppendAllText("ui_crash.log", $"[{DateTime.Now}] Unhandled XAML Exception: {e.Exception}\n");
+			File.AppendAllText(CrashLogPath(), $"[{DateTime.Now}] Unhandled XAML Exception: {e.Exception}\n");
 		}
 	}
 }

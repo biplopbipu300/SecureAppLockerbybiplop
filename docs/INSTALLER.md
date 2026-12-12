@@ -1,10 +1,13 @@
 # SecureAppLocker Windows installer
 
-Phase 4. One Inno Setup 6 script — `installer/SecureAppLocker.iss` —
+One Inno Setup 6 script — `installer/SecureAppLocker.iss` —
 produces `SecureAppLocker-Setup-<version>.exe` containing the four
-Windows components from the CI publish output. Status: implemented,
-**not yet compiled by ISCC or run on Windows** (authored on Linux);
-first CI build + clean-VM test checklist below are the verification.
+Windows components from the CI publish output. Status: implemented for 1.0.0. CI builds #9–#13 failed on an Inno
+preprocessor error in this script (a line starting with `#13#10`);
+that line is fixed, and the first green installer build (#14) plus
+the clean-VM checklist below / docs/PRODUCTION-CHECKLIST.md are the
+remaining verification. Do not ship an installer that has not passed
+that checklist.
 
 ## What it installs
 
@@ -72,14 +75,14 @@ masked pairing-code field; both blank = pair later in Manager).
 Silent deployment (admin shell / deployment tool):
 
 ```bat
-SecureAppLocker-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+SecureAppLocker-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
     /RELAYURL=https://relay.example.com /ENROLL=<one-time-pairing-code>
 ```
 
 Plain silent install without pairing:
 
 ```bat
-SecureAppLocker-Setup-0.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+SecureAppLocker-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ```
 
 Silent uninstall (keep data / purge data):
@@ -107,8 +110,8 @@ dotnet publish SecureAppLocker.Service\SecureAppLocker.Service.csproj       -c R
 dotnet publish SecureAppLocker.Manager\SecureAppLocker.Manager.csproj       -c Release -r win-x64 --self-contained true --no-restore -o .\publish\Manager
 dotnet publish SecureAppLocker.UI\SecureAppLocker.UI.csproj                 -c Release -r win-x64 --self-contained true --no-restore -o .\publish\UI
 dotnet publish SecureAppLocker.RemoteAgent\SecureAppLocker.RemoteAgent.csproj -c Release -r win-x64 --self-contained true --no-restore -o .\publish\RemoteAgent
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.1.0 installer\SecureAppLocker.iss
-# -> installer\Output\SecureAppLocker-Setup-0.1.0.exe
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=1.0.0 installer\SecureAppLocker.iss
+# -> installer\Output\SecureAppLocker-Setup-1.0.0.exe
 ```
 
 Optional defines: `/DPublishDir=<path>` (default `..\publish` relative
@@ -119,9 +122,11 @@ to `installer\`), `/DOutputDir=<path>` (default `installer\Output`).
 Assumption, stated plainly: Inno Setup is **not guaranteed** to be
 preinstalled on the `windows-latest` image (it has come and gone across
 image versions), so the workflow installs it with Chocolatey only if
-ISCC is missing. Exact YAML for the main agent to add to
-`.github/workflows/build.yml` **after the "Build Remote Agent" step and
-before "Zip Release Artifacts"**:
+ISCC is missing. Reference YAML for the installer step in
+`.github/workflows/build.yml` (added via the GitHub web UI; keep the
+workflow and this doc in sync — as of the 1.0.0 docs pass the local
+workflow copy had no installer step and its `version_tag` default was
+still `v0.1.0`, both for the integrator to reconcile):
 
 ```yaml
     - name: Build Installer (Inno Setup)
@@ -132,14 +137,13 @@ before "Zip Release Artifacts"**:
           choco install innosetup -y --no-progress
         }
         $version = "${{ github.event.inputs.version_tag }}"
-        if ([string]::IsNullOrEmpty($version)) { $version = "v0.1.$(Get-Date -Format 'yyMMdd')" }
+        if ([string]::IsNullOrEmpty($version)) { $version = "v1.0.0" }
         $version = $version.TrimStart('v')
         & $iscc "/DMyAppVersion=$version" installer\SecureAppLocker.iss
         if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
 ```
 
-And **after "Upload Build Artifacts"**, upload the installer as its
-own artifact:
+Upload the installer as its own artifact (`SecureAppLocker-Setup-x64`):
 
 ```yaml
     - name: Upload Installer Artifact
@@ -165,8 +169,9 @@ published **self-contained**: each carries its own copy of the .NET 10
 runtime, and Manager/UI additionally carry the Windows App SDK
 (`WindowsAppSDKSelfContained=true`). Inno's LZMA2 solid compression
 shrinks the *installer download* a lot (identical runtime DLLs across
-components compress extremely well — expect roughly 60–90 MB; measure
-on first CI build), but installed size stays ~248 MB.
+components compress extremely well — expect roughly 60–90 MB; record
+the measured size in docs/PRODUCTION-CHECKLIST.md §2), but installed
+size stays ~248 MB.
 
 Options, in order of recommendation:
 

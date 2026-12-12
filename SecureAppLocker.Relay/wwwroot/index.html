@@ -3,19 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#4f46e5">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7fb">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0f16">
 <title>SecureAppLocker Remote</title>
 <meta name="description" content="Lock and unlock your paired Windows devices from anywhere.">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <header class="topbar">
   <div class="brand"><span class="brand-mark" aria-hidden="true"></span>SecureAppLocker</div>
   <div class="topbar-actions">
+    <button id="installBtn" class="btn btn-ghost" hidden>Install app</button>
     <span id="whoami" class="whoami" hidden></span>
+    <button id="accountBtn" class="btn btn-ghost" hidden>Account</button>
     <button id="logoutBtn" class="btn btn-ghost" hidden>Sign out</button>
   </div>
 </header>
@@ -28,11 +32,20 @@
     <form id="authForm" autocomplete="on">
       <label>Username
         <input id="authUsername" name="username" autocomplete="username" required
-               autocapitalize="none" spellcheck="false">
+               autocapitalize="none" autocorrect="off" spellcheck="false">
       </label>
       <label>Password
         <input id="authPassword" name="password" type="password" required
                autocomplete="current-password">
+      </label>
+      <p id="authPasswordHint" class="muted small" hidden>
+        At least 10 characters. This is your relay account password —
+        different from each PC's master password.</p>
+      <label id="authConfirmWrap" hidden>Confirm password
+        <input id="authConfirm" type="password" autocomplete="new-password">
+      </label>
+      <label id="authSetupTokenWrap" hidden>Setup token
+        <input id="authSetupToken" type="password" autocomplete="off">
       </label>
       <p id="authError" class="error" role="alert" hidden></p>
       <button id="authSubmit" class="btn btn-primary btn-big" type="submit">Sign in</button>
@@ -41,55 +54,71 @@
 
   <!-- Main app -->
   <section id="appView" hidden>
+    <h1 class="visually-hidden">SecureAppLocker Remote</h1>
     <nav class="tabs" role="tablist" aria-label="Sections">
-      <button class="tab is-active" data-tab="devices" role="tab">Devices</button>
-      <button class="tab" data-tab="pair" role="tab" data-admin-only hidden>Pair device</button>
-      <button class="tab" data-tab="users" role="tab" data-admin-only hidden>Users</button>
-      <button class="tab" data-tab="audit" role="tab">Activity</button>
+      <button class="tab is-active" id="tabbtn-devices" data-tab="devices" role="tab"
+              aria-selected="true" aria-controls="tab-devices">Devices</button>
+      <button class="tab" id="tabbtn-pair" data-tab="pair" role="tab" data-admin-only hidden
+              aria-selected="false" aria-controls="tab-pair" tabindex="-1">Pair device</button>
+      <button class="tab" id="tabbtn-users" data-tab="users" role="tab" data-admin-only hidden
+              aria-selected="false" aria-controls="tab-users" tabindex="-1">Users</button>
+      <button class="tab" id="tabbtn-audit" data-tab="audit" role="tab"
+              aria-selected="false" aria-controls="tab-audit" tabindex="-1">Activity</button>
     </nav>
 
-    <div id="tab-devices" class="tab-panel">
+    <div id="tab-devices" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-devices">
       <div class="panel-head">
         <h2>Your devices</h2>
-        <button id="lockAllBtn" class="btn btn-danger">Lock all</button>
+        <button id="lockAllBtn" class="btn btn-danger" hidden>Lock all</button>
+      </div>
+      <p id="devicesLoading" class="empty" role="status">Loading devices…</p>
+      <div id="devicesError" class="empty" hidden>
+        <p id="devicesErrorText" class="error"></p>
+        <button id="devicesRetryBtn" class="btn">Retry</button>
       </div>
       <p id="devicesEmpty" class="empty" hidden>
         No devices yet. <span data-admin-only hidden>Use “Pair device” to add a Windows PC.</span>
       </p>
-      <div id="deviceList" class="device-grid" aria-live="polite"></div>
+      <div id="deviceList" class="device-grid"></div>
     </div>
 
-    <div id="tab-pair" class="tab-panel" hidden>
+    <div id="tab-pair" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-pair" hidden>
       <h2>Pair a Windows device</h2>
       <p class="muted">Generate a one-time code, then enter it with this relay's
         address in SecureAppLocker Manager → Protection → Remote Access on the PC.
-        Codes expire in 10 minutes and work once.</p>
+        Codes expire in 10 minutes and work once. Generating another code does
+        not cancel earlier unexpired codes.</p>
       <form id="pairForm" class="card form-card">
         <label>Assign device to
-          <select id="pairOwner"></select>
+          <select id="pairOwner">
+            <option value="">You (admin)</option>
+          </select>
         </label>
         <fieldset class="perms">
           <legend>Permissions for that user</legend>
           <label class="check"><input type="checkbox" id="pairCanView" checked> View status</label>
           <label class="check"><input type="checkbox" id="pairCanLock" checked> Lock</label>
           <label class="check"><input type="checkbox" id="pairCanUnlock"> Unlock (with device master password)</label>
+          <p class="muted small">Lock or Unlock also grants View. Admins always have full access.</p>
         </fieldset>
-        <button class="btn btn-primary btn-big" type="submit">Generate pairing code</button>
+        <button id="pairSubmit" class="btn btn-primary btn-big" type="submit">Generate pairing code</button>
       </form>
-      <div id="pairResult" class="card pair-result" hidden>
+      <div id="pairResult" class="card pair-result" aria-live="polite" hidden>
         <div class="muted">Pairing code</div>
         <div id="pairCode" class="pair-code"></div>
         <div id="pairExpiry" class="muted"></div>
+        <button id="pairCopyBtn" class="btn" type="button">Copy relay address + code</button>
       </div>
     </div>
 
-    <div id="tab-users" class="tab-panel" hidden>
+    <div id="tab-users" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-users" hidden>
       <h2>Users</h2>
+      <p id="usersLoading" class="empty" role="status">Loading users…</p>
       <div id="userList" class="stack"></div>
       <form id="createUserForm" class="card form-card">
         <h3>Add user</h3>
         <label>Username
-          <input id="newUsername" required autocapitalize="none" spellcheck="false">
+          <input id="newUsername" required autocapitalize="none" autocorrect="off" spellcheck="false">
         </label>
         <label>Temporary password (min. 10 characters)
           <input id="newUserPassword" type="password" required autocomplete="new-password">
@@ -100,15 +129,16 @@
             <option value="Admin">Admin</option>
           </select>
         </label>
-        <button class="btn btn-primary" type="submit">Create user</button>
+        <button id="createUserSubmit" class="btn btn-primary" type="submit">Create user</button>
       </form>
     </div>
 
-    <div id="tab-audit" class="tab-panel" hidden>
+    <div id="tab-audit" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-audit" hidden>
       <div class="panel-head">
         <h2>Activity</h2>
         <button id="refreshAuditBtn" class="btn btn-ghost">Refresh</button>
       </div>
+      <p id="auditLoading" class="empty" role="status" hidden>Loading activity…</p>
       <div id="auditList" class="stack"></div>
     </div>
   </section>
@@ -118,18 +148,19 @@
 <div id="unlockSheet" class="sheet-backdrop" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="unlockTitle">
     <h2 id="unlockTitle">Unlock device</h2>
-    <p class="muted">Enter the master password set on that PC. It is verified
+    <p class="muted" id="unlockDesc">Enter the master password set on that PC. It is verified
       on the PC itself and never stored by the relay.</p>
     <form id="unlockForm">
       <label>Device master password
         <input id="unlockPassword" type="password" required autocomplete="off">
       </label>
-      <div class="muted small">Unlock for</div>
-      <div class="chips" id="durationChips" role="radiogroup" aria-label="Unlock duration">
-        <button type="button" class="chip" data-minutes="5">5 min</button>
-        <button type="button" class="chip is-active" data-minutes="15">15 min</button>
-        <button type="button" class="chip" data-minutes="30">30 min</button>
-        <button type="button" class="chip" data-minutes="60">1 hour</button>
+      <div class="muted small" id="durationLabel">Unlock for</div>
+      <div class="chips" id="durationChips" role="radiogroup" aria-labelledby="durationLabel">
+        <button type="button" class="chip" role="radio" aria-checked="false" tabindex="-1" data-minutes="5">5 min</button>
+        <button type="button" class="chip is-active" role="radio" aria-checked="true" data-minutes="15">15 min</button>
+        <button type="button" class="chip" role="radio" aria-checked="false" tabindex="-1" data-minutes="30">30 min</button>
+        <button type="button" class="chip" role="radio" aria-checked="false" tabindex="-1" data-minutes="60">1 hour</button>
+        <button type="button" class="chip" role="radio" aria-checked="false" tabindex="-1" data-minutes="120">2 hours</button>
       </div>
       <p id="unlockError" class="error" role="alert" hidden></p>
       <div class="sheet-actions">
@@ -140,7 +171,55 @@
   </div>
 </div>
 
-<div id="toast" class="toast" role="status" hidden></div>
+<!-- Reset password sheet -->
+<div id="resetSheet" class="sheet-backdrop" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="resetTitle">
+    <h2 id="resetTitle">Reset password</h2>
+    <p class="muted">At least 10 characters. The user is signed out
+      everywhere and must sign in with the new password.</p>
+    <form id="resetForm">
+      <label>New password
+        <input id="resetPassword" type="password" required autocomplete="new-password">
+      </label>
+      <label>Confirm new password
+        <input id="resetConfirm" type="password" required autocomplete="new-password">
+      </label>
+      <p id="resetError" class="error" role="alert" hidden></p>
+      <div class="sheet-actions">
+        <button type="button" id="resetCancel" class="btn btn-ghost btn-big">Cancel</button>
+        <button type="submit" id="resetSubmit" class="btn btn-primary btn-big">Reset password</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Change password sheet (self-service) -->
+<div id="passwordSheet" class="sheet-backdrop" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="passwordTitle">
+    <h2 id="passwordTitle">Change password</h2>
+    <p class="muted">Change your relay account password (at least 10
+      characters). Your other signed-in sessions are signed out;
+      this one stays signed in.</p>
+    <form id="passwordForm">
+      <label>Current password
+        <input id="currentPassword" type="password" required autocomplete="current-password">
+      </label>
+      <label>New password
+        <input id="newPassword" type="password" required autocomplete="new-password">
+      </label>
+      <label>Confirm new password
+        <input id="confirmPassword" type="password" required autocomplete="new-password">
+      </label>
+      <p id="passwordError" class="error" role="alert" hidden></p>
+      <div class="sheet-actions">
+        <button type="button" id="passwordCancel" class="btn btn-ghost btn-big">Cancel</button>
+        <button type="submit" id="passwordSubmit" class="btn btn-primary btn-big">Change password</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="/app.js" defer></script>
 </body>

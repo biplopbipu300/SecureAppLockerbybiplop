@@ -2,7 +2,16 @@
 
 Goal: $0/month, always-on, HTTPS, persistent disk, live WebSocket connections.
 
-## Recommended: Oracle Cloud Always Free VM
+## Recommended: Cloudflare Workers (free, no card) — already deployed
+
+The production relay runs on Cloudflare Workers + Durable Objects
+(free plan, no card, HTTPS on a free `*.workers.dev` subdomain):
+<https://applockbybiplop.biplopbipu300.workers.dev>. See
+[CLOUDFLARE-RELAY.md](CLOUDFLARE-RELAY.md). The options below are only
+for self-hosting the ASP.NET relay instead; note Oracle signup needs a
+card for verification, which breaks the no-card constraint.
+
+## Alternative: Oracle Cloud Always Free VM
 
 - Always Free Ampere A1: 2 OCPU / 12 GB RAM, 200 GB storage, 10 TB/month
   outbound (2026 limits; older guides say 4/24). Far more than the relay needs.
@@ -45,7 +54,8 @@ you use IPv6-only + Cloudflare Tunnel. Oracle is the better free fit.
 
 ## Not suitable
 - Firebase Hosting / Netlify / Cloudflare Pages: static + serverless only;
-  no persistent WebSocket server or disk.
+  no persistent WebSocket server or disk. (Cloudflare **Workers +
+  Durable Objects** is different — that is the recommended relay above.)
 - Render free: sleeps after 15 min idle, device connections drop.
 - Cloud Run / Cloudflare Containers: scale-to-zero + ephemeral disk;
   always-on costs more than a small VPS.

@@ -62,33 +62,20 @@ namespace SecureAppLocker.Core
 
                 string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
                 string appFolder = Path.Combine(programData, "SecureAppLocker");
-                string configFile = Path.Combine(appFolder, "config.dat");
 
                 if (!Directory.Exists(appFolder))
                     Directory.CreateDirectory(appFolder);
 
-                // Directory Security using .NET 8 extensions
-                var dInfo = new DirectoryInfo(appFolder);
-                var dSecurity = dInfo.GetAccessControl();
-                dSecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-
-                var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-                var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-
-                dSecurity.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                dSecurity.AddAccessRule(new FileSystemAccessRule(adminSid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                
-                dInfo.SetAccessControl(dSecurity);
-
-                // File Security
-                if (File.Exists(configFile))
+                // Purge every pre-existing explicit ACE, not just add
+                // ours: a standard user who pre-creates this folder
+                // under ProgramData would otherwise keep full control
+                // of config.dat / remote-agent.json forever. Ownership
+                // is taken by Administrators for the same reason.
+                SecurePath(appFolder, isDirectory: true);
+                foreach (string file in Directory.GetFiles(appFolder))
                 {
-                    var fInfo = new FileInfo(configFile);
-                    var fSecurity = fInfo.GetAccessControl();
-                    fSecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-                    fSecurity.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, AccessControlType.Allow));
-                    fSecurity.AddAccessRule(new FileSystemAccessRule(adminSid, FileSystemRights.FullControl, AccessControlType.Allow));
-                    fInfo.SetAccessControl(fSecurity);
+                    try { SecurePath(file, isDirectory: false); }
+                    catch { /* one locked file must not skip the rest */ }
                 }
             }
             catch (UnauthorizedAccessException)
@@ -97,13 +84,128 @@ namespace SecureAppLocker.Core
             }
         }
 
+        private static void SecurePath(string path, bool isDirectory)
+        {
+            var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            InheritanceFlags inheritance = isDirectory
+                ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit
+                : InheritanceFlags.None;
+
+            if (isDirectory)
+            {
+                var info = new DirectoryInfo(path);
+                var security = info.GetAccessControl();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                foreach (FileSystemAccessRule rule in security.GetAccessRules(
+                    includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
+                    security.RemoveAccessRule(rule);
+                security.SetOwner(adminSid);
+                security.AddAccessRule(new FileSystemAccessRule(systemSid,
+                    FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(adminSid,
+                    FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
+                info.SetAccessControl(security);
+            }
+            else
+            {
+                var info = new FileInfo(path);
+                var security = info.GetAccessControl();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                foreach (FileSystemAccessRule rule in security.GetAccessRules(
+                    includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
+                    security.RemoveAccessRule(rule);
+                security.SetOwner(adminSid);
+                security.AddAccessRule(new FileSystemAccessRule(systemSid,
+                    FileSystemRights.FullControl, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(adminSid,
+                    FileSystemRights.FullControl, AccessControlType.Allow));
+                info.SetAccessControl(security);
+            }
+        }
+
+        /// <summary>
+        /// Coerce a config from disk / IPC / backup into a shape the
+        /// service can safely enforce: no null lists or entries (a
+        /// JSON null used to crash the process watcher, silently
+        /// disabling enforcement), numeric ranges clamped to what
+        /// Manager's UI allows, unknown unlock modes folded to
+        /// AppSpecific, absurd pause deadlines dropped.
+        /// </summary>
+        public static LockerConfig Normalize(LockerConfig config)
+        {
+            config.ProtectedApps = (config.ProtectedApps ?? new System.Collections.Generic.List<AppLockRule>())
+                .FindAll(a => a != null && !string.IsNullOrWhiteSpace(a.Name));
+            foreach (var app in config.ProtectedApps)
+            {
+                app.Name = app.Name.Trim();
+                app.OriginalFileName = (app.OriginalFileName ?? string.Empty).Trim();
+                app.ProductName = (app.ProductName ?? string.Empty).Trim();
+            }
+            config.TrustedParents = (config.TrustedParents ?? new System.Collections.Generic.List<string>())
+                .FindAll(p => !string.IsNullOrWhiteSpace(p));
+            config.TrustedCommands = (config.TrustedCommands ?? new System.Collections.Generic.List<TrustedCommandRule>())
+                .FindAll(c => c != null && !string.IsNullOrWhiteSpace(c.CommandSnippet));
+            foreach (var cmd in config.TrustedCommands)
+            {
+                cmd.ParentProcess = (cmd.ParentProcess ?? string.Empty).Trim();
+                cmd.CommandSnippet = cmd.CommandSnippet.Trim();
+            }
+            config.UsbKeys = (config.UsbKeys ?? new System.Collections.Generic.List<UsbKeyRule>())
+                .FindAll(k => k != null && !string.IsNullOrWhiteSpace(k.KeyHash));
+
+            config.UnlockMode = string.Equals(config.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase)
+                ? "Global" : "AppSpecific";
+            config.TimeoutMinutes = config.TimeoutMinutes < 0
+                ? 5 : Math.Min(config.TimeoutMinutes, 1440);
+            config.PollingIntervalMs = Math.Clamp(config.PollingIntervalMs, 50, 2000);
+            config.MaxFailedAttempts = Math.Clamp(config.MaxFailedAttempts, 3, 20);
+            config.LockoutDurationMinutes = Math.Clamp(config.LockoutDurationMinutes, 1, 60);
+            config.MasterPasswordHash = config.MasterPasswordHash ?? string.Empty;
+            config.EncryptedRecoveryCode = config.EncryptedRecoveryCode ?? string.Empty;
+            config.Language = string.IsNullOrWhiteSpace(config.Language) ? "en" : config.Language.Trim();
+            config.HotkeyModifiers &= 0x000F;
+            config.HotkeyVirtualKey = Math.Clamp(config.HotkeyVirtualKey, 0, 0xFE);
+            if (config.PausedUntilUtc.HasValue &&
+                config.PausedUntilUtc.Value > DateTime.UtcNow.AddDays(7))
+                config.PausedUntilUtc = null;
+            // Empty hash = first-run setup required; protection must
+            // not run without a master password to unlock with.
+            if (string.IsNullOrEmpty(config.MasterPasswordHash))
+                config.IsActive = false;
+            return config;
+        }
+
         public static LockerConfig LoadConfig()
+        {
+            return TryLoadConfig(out LockerConfig config)
+                ? config
+                : Normalize(new LockerConfig());
+        }
+
+        /// <summary>
+        /// False when a config file exists but cannot be parsed/read,
+        /// so callers with a last-known-good config (the service) can
+        /// keep enforcing it instead of silently dropping to an
+        /// inactive default because of a torn write or tampering.
+        /// A missing file is first run: creates the default, returns true.
+        /// </summary>
+        public static bool TryLoadConfig(out LockerConfig config)
         {
             string configPath = GetConfigFilePath();
 
             if (!File.Exists(configPath))
             {
-                return CreateDefaultConfig(configPath);
+                try
+                {
+                    config = CreateDefaultConfig(configPath);
+                    return true;
+                }
+                catch
+                {
+                    config = Normalize(new LockerConfig());
+                    return false;
+                }
             }
 
             for (int attempt = 0; attempt < 3; attempt++)
@@ -114,23 +216,17 @@ namespace SecureAppLocker.Core
                     using var reader = new StreamReader(fs, Encoding.UTF8);
                     string json = reader.ReadToEnd();
 
-                    var config = JsonSerializer.Deserialize<LockerConfig>(json, JsonOptions);
-                    if (config != null)
+                    var parsed = JsonSerializer.Deserialize<LockerConfig>(json, JsonOptions);
+                    if (parsed != null)
                     {
-                        config.MaxFailedAttempts = Math.Clamp(config.MaxFailedAttempts, 3, 20);
-                        config.LockoutDurationMinutes = Math.Clamp(config.LockoutDurationMinutes, 1, 60);
-                        // Empty hash = first-run setup required. Protection
-                        // must not run without a master password to unlock
-                        // with, whatever a stale/tampered IsActive says.
-                        if (string.IsNullOrEmpty(config.MasterPasswordHash))
-                            config.IsActive = false;
-                        return config;
+                        config = Normalize(parsed);
+                        return true;
                     }
                     break;
                 }
                 catch (IOException) when (attempt < 2)
                 {
-                    Thread.Sleep(100);
+                    System.Threading.Thread.Sleep(100);
                 }
                 catch (Exception ex)
                 {
@@ -139,7 +235,8 @@ namespace SecureAppLocker.Core
                 }
             }
 
-            return new LockerConfig();
+            config = Normalize(new LockerConfig());
+            return false;
         }
 
         public static void SaveConfigLocal(LockerConfig config)
@@ -182,7 +279,12 @@ namespace SecureAppLocker.Core
                 TokenImpersonationLevel.Impersonation);
             
             // If it fails to connect within 2 seconds, it will throw a TimeoutException
-            await pipeClient.ConnectAsync(2000); 
+            await pipeClient.ConnectAsync(2000);
+
+            // Never hand the full config (password hash included) to a
+            // squatter on the config pipe name.
+            if (!PipeServerGuard.IsExpectedServer(pipeClient, "SecureAppLocker.Service.exe"))
+                throw new Exception("Config pipe server is not the SecureAppLocker service.");
 
             using var reader = new StreamReader(pipeClient);
             using var writer = new StreamWriter(pipeClient) { AutoFlush = true };
@@ -190,7 +292,8 @@ namespace SecureAppLocker.Core
             string jsonPayload = System.Text.Json.JsonSerializer.Serialize(config, JsonOptions);
             await writer.WriteLineAsync($"UPDATE_CONFIG|{jsonPayload}");
             
-            string? response = await reader.ReadLineAsync();
+            using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
+            string? response = await reader.ReadLineAsync(readTimeout.Token);
             
             if (response == "SUCCESS")
             {

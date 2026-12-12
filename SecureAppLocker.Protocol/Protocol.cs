@@ -10,6 +10,10 @@ public static class CommandTypes
 {
     public const string Lock = "lock";
     public const string Unlock = "unlock";
+    /// <summary>Timed pause (protection suspended, then auto-rearms).
+    /// Carries password + minutes exactly like <see cref="Unlock"/>
+    /// and requires the same canUnlock permission.</summary>
+    public const string Pause = "pause";
     public const string Status = "status";
 }
 
@@ -40,11 +44,11 @@ public sealed class CommandEnvelope
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string DeviceId { get; set; } = string.Empty;
-    /// <summary>lock | unlock | status (see <see cref="CommandTypes"/>).</summary>
+    /// <summary>lock | unlock | pause | status (see <see cref="CommandTypes"/>).</summary>
     public string Type { get; set; } = string.Empty;
-    /// <summary>Unlock duration in minutes (unlock only; clamped 1..240).</summary>
+    /// <summary>Duration in minutes (unlock/pause only; clamped 1..240).</summary>
     public int Minutes { get; set; }
-    /// <summary>Device master password (unlock only). Never logged/stored.</summary>
+    /// <summary>Device master password (unlock/pause only). Never logged/stored.</summary>
     public string? Password { get; set; }
     public long IssuedAtUnix { get; set; }
     public long ExpiresAtUnix { get; set; }

@@ -60,6 +60,13 @@ namespace SecureAppLocker.Manager
                     ? urlProp.GetString() ?? ReleasesFallbackUrl
                     : ReleasesFallbackUrl;
 
+                // The URL is later shell-opened; only ever trust an
+                // https github.com address from the API response.
+                if (!Uri.TryCreate(releaseUrl, UriKind.Absolute, out Uri? parsedUrl) ||
+                    parsedUrl.Scheme != "https" ||
+                    !string.Equals(parsedUrl.Host, "github.com", StringComparison.OrdinalIgnoreCase))
+                    releaseUrl = ReleasesFallbackUrl;
+
                 string latestVersionText = CleanVersionTag(tagName);
 
                 if (!TryParseNormalizedVersion(normalizedCurrentText, out var currentVer) ||

@@ -206,4 +206,486 @@ res = await relay.fetch(new Request("https://relay.example/ws/device", {
 }));
 assert.equal(res.status, 401, "revoked credential rejected");
 
+
+// ======================= expanded audit tests =======================
+
+const sha256HexTest = async (text) => [...new Uint8Array(
+  await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))]
+  .map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join("");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function connectDevice(deviceId, credential) {
+  const r = await relay.fetch(new Request("https://relay.example/ws/device", {
+    headers: { Upgrade: "websocket", "X-Device-Id": deviceId, Authorization: `Bearer ${credential}` },
+  }));
+  assert.equal(r.status, 101);
+  return sockets.filter((s) => s.tags.includes(`device:${deviceId}`)).at(-1).ws;
+}
+async function makePairingCode(body) {
+  const r = await req("/api/pairing-codes", { method: "POST", cookie: adminCookie, body });
+  assert.equal(r.status, 200);
+  return (await r.json()).code;
+}
+async function pairDevice(code, deviceName = "PC") {
+  const r = await req("/api/pair", { method: "POST", body: { code, deviceName } });
+  assert.equal(r.status, 200);
+  return r.json();
+}
+
+// security headers + cache control on API
+res = await req("/healthz");
+assert.equal(res.headers.get("cache-control"), "no-store");
+assert.match(res.headers.get("content-security-policy"), /object-src 'none'/);
+assert.match(res.headers.get("permissions-policy"), /camera=\(\)/);
+res = await relay.fetch(new Request("https://relay.example/healthz", { method: "HEAD" }));
+assert.equal(res.status, 200, "HEAD /healthz");
+
+// CSRF header + Origin checks
+res = await relay.fetch(new Request("https://relay.example/api/devices/lock-all", {
+  method: "POST", headers: { Cookie: adminCookie, "Content-Type": "application/json" }, body: "{}",
+}));
+assert.equal(res.status, 400, "missing CSRF header rejected");
+res = await req("/api/devices/lock-all", {
+  method: "POST", cookie: adminCookie, body: {},
+  headers: { Origin: "https://evil.example" },
+});
+assert.equal(res.status, 400, "cross-origin mutation rejected");
+res = await req("/api/devices/lock-all", {
+  method: "POST", cookie: adminCookie, body: {},
+  headers: { Origin: "https://relay.example" },
+});
+assert.equal(res.status, 200, "same-origin mutation accepted");
+
+// malformed cookie -> 401, never 500
+res = await req("/api/auth/me", { cookie: "sal_session=%E0%A4%A" });
+assert.equal(res.status, 401);
+
+// session expiry
+res = await req("/api/auth/login", { method: "POST", body: { username: "kid", password: "kidpassword1" } });
+const expiringCookie = res.headers.get("set-cookie").split(";")[0];
+db.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
+  .run(Date.now() - 1000, await sha256HexTest(expiringCookie.split("=")[1]));
+res = await req("/api/auth/me", { cookie: expiringCookie });
+assert.equal(res.status, 401, "expired session rejected");
+
+// pairing: lock without view is normalized to view+lock; admin sees
+// assignmentPermissions distinct from admin's own all-true perms
+let code2 = await makePairingCode({ ownerUserId: kid.id, canView: false, canLock: true, canUnlock: false });
+const pair2 = await pairDevice(code2, "Kid PC");
+res = await req("/api/devices", { cookie: kidCookie });
+devices = await res.json();
+let kidDevice = devices.find((d) => d.id === pair2.deviceId);
+assert.ok(kidDevice, "lock grant implies view so owner can see device");
+assert.deepEqual(kidDevice.permissions, { canView: true, canLock: true, canUnlock: false });
+res = await req("/api/devices", { cookie: adminCookie });
+const adminView = (await res.json()).find((d) => d.id === pair2.deviceId);
+assert.deepEqual(adminView.permissions, { canView: true, canLock: true, canUnlock: true });
+assert.deepEqual(adminView.assignmentPermissions,
+  { canView: true, canLock: true, canUnlock: false },
+  "Manage form edits assignment perms, not admin perms");
+
+// permission matrix: view-only user
+res = await req("/api/users", { method: "POST", cookie: adminCookie, body: { username: "viewer", password: "viewerpass1", role: "User" } });
+const viewer = await res.json();
+res = await req("/api/auth/login", { method: "POST", body: { username: "viewer", password: "viewerpass1" } });
+const viewerCookie = res.headers.get("set-cookie").split(";")[0];
+res = await req(`/api/devices/${pair2.deviceId}/assignment`, { method: "PUT", cookie: adminCookie, body: { userId: viewer.id, canView: true, canLock: false, canUnlock: false } });
+assert.equal(res.status, 200);
+res = await req(`/api/devices/${pair2.deviceId}/lock`, { method: "POST", cookie: viewerCookie, body: {} });
+assert.equal(res.status, 403, "view-only cannot lock");
+res = await req(`/api/devices/${pair2.deviceId}/unlock`, { method: "POST", cookie: viewerCookie, body: { password: "x", minutes: 5 } });
+assert.equal(res.status, 403, "view-only cannot unlock");
+res = await req(`/api/devices/${pair2.deviceId}/status`, { method: "POST", cookie: viewerCookie, body: {} });
+assert.equal((await res.json()).code, "offline", "view-only may check status (offline here)");
+res = await req("/api/audit?limit=100", { cookie: adminCookie });
+assert.ok((await res.json()).some((e) => e.actor === "viewer" && e.result === "denied"),
+  "denied commands are audited");
+
+// legacy row lock-without-view: invisible + not lockable + not in lock-all
+db.prepare("UPDATE assignments SET can_view = 0, can_lock = 1 WHERE device_id = ?").run(pair2.deviceId);
+res = await req("/api/devices", { cookie: viewerCookie });
+assert.equal((await res.json()).length, 0);
+res = await req(`/api/devices/${pair2.deviceId}/lock`, { method: "POST", cookie: viewerCookie, body: {} });
+assert.equal(res.status, 404);
+res = await req("/api/devices/lock-all", { method: "POST", cookie: viewerCookie, body: {} });
+assert.equal((await res.json()).length, 0, "lock-all respects view invariant");
+db.prepare("UPDATE assignments SET can_view = 1, can_lock = 1, can_unlock = 1 WHERE device_id = ?").run(pair2.deviceId);
+
+// malformed assignment body must not unassign; string booleans rejected
+res = await relay.fetch(new Request(`https://relay.example/api/devices/${pair2.deviceId}/assignment`, {
+  method: "PUT",
+  headers: { Cookie: adminCookie, "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+  body: "{not json",
+}));
+assert.equal(res.status, 400);
+assert.ok(db.prepare("SELECT * FROM assignments WHERE device_id = ?").get(pair2.deviceId),
+  "assignment survived malformed body");
+res = await req(`/api/devices/${pair2.deviceId}/assignment`, { method: "PUT", cookie: adminCookie, body: { userId: viewer.id, canView: true, canLock: true, canUnlock: "false" } });
+assert.equal(res.status, 400, "string boolean rejected, not truthy-granted");
+
+// pairing expiry + owner deleted/disabled
+const expiredCode = await makePairingCode({ canView: true, canLock: true });
+db.prepare("UPDATE pairing_codes SET expires_at = ? WHERE code_hash = ?")
+  .run(Date.now() - 1000, await sha256HexTest(expiredCode.replace("-", "")));
+res = await req("/api/pair", { method: "POST", body: { code: expiredCode, deviceName: "Late PC" } });
+assert.equal(res.status, 401, "expired pairing code rejected");
+res = await req("/api/users", { method: "POST", cookie: adminCookie, body: { username: "tempuser", password: "temppassword1", role: "User" } });
+const tempUser = await res.json();
+const orphanCode = await makePairingCode({ ownerUserId: tempUser.id, canView: true, canLock: true });
+res = await req(`/api/users/${tempUser.id}`, { method: "DELETE", cookie: adminCookie, body: {} });
+assert.equal(res.status, 200);
+res = await req("/api/pair", { method: "POST", body: { code: orphanCode, deviceName: "Orphan PC" } });
+assert.equal(res.status, 401, "code for deleted owner cannot pair");
+res = await req(`/api/users/${viewer.id}`, { method: "PUT", cookie: adminCookie, body: { disabled: true } });
+assert.equal(res.status, 200);
+res = await req("/api/pairing-codes", { method: "POST", cookie: adminCookie, body: { ownerUserId: viewer.id, canView: true } });
+assert.equal(res.status, 400, "cannot pair for disabled user");
+res = await req(`/api/devices/${pair2.deviceId}/assignment`, { method: "PUT", cookie: adminCookie, body: { userId: viewer.id, canView: true } });
+assert.equal(res.status, 400, "cannot assign to disabled user");
+res = await req(`/api/users/${viewer.id}`, { method: "PUT", cookie: adminCookie, body: { disabled: false } });
+assert.equal(res.status, 200);
+
+// pairing code typed lowercase with a space; device name sanitized
+const messyCode = await makePairingCode({ canView: true, canLock: true, canUnlock: true });
+res = await req("/api/pair", { method: "POST", body: {
+  code: messyCode.toLowerCase().replace("-", " "),
+  deviceName: "Evil\u202e <script>alert(1)</script>",
+  agentVersion: "v".repeat(200),
+} });
+assert.equal(res.status, 200, "lowercase/space pairing code accepted");
+const pair3 = await res.json();
+res = await req("/api/devices", { cookie: adminCookie });
+const evilDevice = (await res.json()).find((d) => d.id === pair3.deviceId);
+assert.ok(!evilDevice.name.includes("\u202e"), "bidi override stripped from device name");
+assert.ok(evilDevice.agentVersion.length <= 32, "agentVersion capped");
+
+// invalid user updates
+res = await req(`/api/users/${viewer.id}`, { method: "PUT", cookie: adminCookie, body: { role: "SuperAdmin" } });
+assert.equal(res.status, 400);
+res = await req(`/api/users/${viewer.id}`, { method: "PUT", cookie: adminCookie, body: {} });
+assert.equal(res.status, 400, "empty update rejected, not fake-ok");
+res = await req("/api/users", { method: "POST", cookie: adminCookie, body: { username: "badrole", password: "badrolepass1", role: "root" } });
+assert.equal(res.status, 400);
+
+// oversized / non-object pair body -> 401, not 500
+res = await relay.fetch(new Request("https://relay.example/api/pair", {
+  method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ code: 12345, deviceName: "x".repeat(70000) }),
+}));
+assert.equal(res.status, 401);
+
+// connect both devices; status sanitization
+const ws2 = await connectDevice(pair2.deviceId, pair2.deviceCredential);
+const ws3 = await connectDevice(pair3.deviceId, pair3.deviceCredential);
+await relay.webSocketMessage(ws2, JSON.stringify({
+  type: "status",
+  status: {
+    protectionActive: "yes", locked: true, pausedUntilUtc: "not-a-date",
+    unlockedUntilUtc: null, usbUnlocked: false,
+    evil: "<script>alert(1)</script>", reportedAtUtc: "1970-01-01T00:00:00Z",
+  },
+}));
+res = await req("/api/devices", { cookie: adminCookie });
+const sanitized = (await res.json()).find((d) => d.id === pair2.deviceId).status;
+assert.deepEqual(Object.keys(sanitized).sort(),
+  ["locked", "pausedUntilUtc", "protectionActive", "reportedAtUtc", "unlockedUntilUtc", "usbUnlocked"]);
+assert.equal(sanitized.protectionActive, false, "non-boolean status coerced");
+assert.equal(sanitized.pausedUntilUtc, null, "invalid date dropped");
+
+// unlock duration validation
+for (const minutes of [0, 999, 1.5, "15"]) {
+  res = await req(`/api/devices/${pair2.deviceId}/unlock`, {
+    method: "POST", cookie: adminCookie, body: { password: "master", minutes },
+  });
+  assert.equal(res.status, 400, `minutes=${minutes} rejected`);
+}
+
+// envelope: tampering breaks signature; nonce unique; 60 s expiry
+const unlockP = req(`/api/devices/${pair2.deviceId}/unlock`, {
+  method: "POST", cookie: adminCookie, body: { password: "master123", minutes: 30 },
+});
+await sleep(100);
+const unlockEnv2 = JSON.parse(ws2.sent.at(-1)).envelope;
+assert.equal(unlockEnv2.expiresAtUnix - unlockEnv2.issuedAtUnix, 60);
+for (const tamper of [
+  { ...unlockEnv2, minutes: 240 },
+  { ...unlockEnv2, type: "lock" },
+  { ...unlockEnv2, password: "other" },
+  { ...unlockEnv2, expiresAtUnix: unlockEnv2.expiresAtUnix + 3600 },
+  { ...unlockEnv2, deviceId: pair3.deviceId },
+]) {
+  const valid = await crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" }, pub, sig,
+    new TextEncoder().encode(await canonicalEnvelope(tamper)));
+  // sig belongs to the earlier lock envelope; verify with this envelope's own sig:
+  const ownSig = Uint8Array.from(atob(unlockEnv2.signature), (c) => c.charCodeAt(0));
+  const tamperValid = await crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" }, pub, ownSig,
+    new TextEncoder().encode(await canonicalEnvelope(tamper)));
+  assert.equal(tamperValid, false, "tampered envelope must not verify");
+  assert.equal(valid, false);
+}
+await relay.webSocketMessage(ws2, JSON.stringify({
+  type: "command_result",
+  result: { commandId: unlockEnv2.id, success: true, code: "ok", message: "Unlocked.", lockoutSeconds: null, status: null },
+}));
+assert.equal((await (await unlockP).json()).success, true);
+
+// cross-device command_result cannot resolve another device's command
+const lockP = req(`/api/devices/${pair2.deviceId}/lock`, { method: "POST", cookie: adminCookie, body: {} });
+await sleep(100);
+const lockEnv2 = JSON.parse(ws2.sent.at(-1)).envelope;
+assert.notEqual(lockEnv2.nonce, unlockEnv2.nonce, "nonces are unique per command");
+let lockResolved = false;
+lockP.then(() => { lockResolved = true; });
+await relay.webSocketMessage(ws3, JSON.stringify({
+  type: "command_result",
+  result: { commandId: lockEnv2.id, success: true, code: "ok", message: "fake", lockoutSeconds: null, status: null },
+}));
+await sleep(100);
+assert.equal(lockResolved, false, "other device cannot fake a result");
+await relay.webSocketMessage(ws2, JSON.stringify({
+  type: "command_result",
+  result: { commandId: lockEnv2.id, success: true, code: "ok", message: "Locked.", lockoutSeconds: null, status: null },
+}));
+assert.equal((await (await lockP).json()).message, "Locked.");
+
+// lock-all dispatches in parallel: both envelopes out before any reply
+const before2 = ws2.sent.length, before3 = ws3.sent.length;
+const lockAllP = req("/api/devices/lock-all", { method: "POST", cookie: adminCookie, body: {} });
+await sleep(150);
+assert.ok(ws2.sent.length > before2 && ws3.sent.length > before3,
+  "lock-all sent to all devices without waiting for first reply");
+for (const ws of [ws2, ws3]) {
+  const envN = JSON.parse(ws.sent.at(-1)).envelope;
+  await relay.webSocketMessage(ws, JSON.stringify({
+    type: "command_result",
+    result: { commandId: envN.id, success: true, code: "ok", message: "Locked.", lockoutSeconds: null, status: null },
+  }));
+}
+res = await lockAllP;
+const lockAllResults = await res.json();
+assert.ok(lockAllResults.length >= 2 && lockAllResults.every((r) => r.result.success));
+
+// events socket dies with logout and with disable
+async function connectEvents(cookie) {
+  const r = await relay.fetch(new Request("https://relay.example/api/events/ws", {
+    headers: { Upgrade: "websocket", Cookie: cookie },
+  }));
+  assert.equal(r.status, 101);
+  return sockets.filter((s) => s.tags.includes("events")).at(-1).ws;
+}
+res = await req("/api/auth/login", { method: "POST", body: { username: "kid", password: "kidpassword1" } });
+const kidCookie2 = res.headers.get("set-cookie").split(";")[0];
+let eventsWs = await connectEvents(kidCookie2);
+res = await req("/api/auth/logout", { method: "POST", cookie: kidCookie2, body: {} });
+assert.equal(res.status, 200);
+assert.equal(eventsWs.closed?.code, 4001, "logout closes event socket");
+res = await req("/api/audit?limit=100", { cookie: adminCookie });
+assert.ok((await res.json()).some((e) => e.actor === "kid" && e.action === "logout"));
+res = await req("/api/auth/login", { method: "POST", body: { username: "kid", password: "kidpassword1" } });
+const kidCookie3 = res.headers.get("set-cookie").split(";")[0];
+eventsWs = await connectEvents(kidCookie3);
+res = await req(`/api/users/${kid.id}`, { method: "PUT", cookie: adminCookie, body: { disabled: true } });
+assert.equal(res.status, 200);
+assert.equal(eventsWs.closed?.code, 4001, "disable closes event socket");
+res = await req("/api/auth/me", { cookie: kidCookie3 });
+assert.equal(res.status, 401, "disable kills sessions");
+res = await req(`/api/users/${kid.id}`, { method: "PUT", cookie: adminCookie, body: { disabled: false } });
+assert.equal(res.status, 200);
+
+// ---- isolated instances: setup token, login rate limit, success not counted
+function makeRelay(env = {}) {
+  const db2 = new DatabaseSync(":memory:");
+  const sockets2 = [];
+  const ctx2 = {
+    storage: { sql: { exec(query, ...bindings) {
+      const stmts = query.split(";").map((x) => x.trim()).filter(Boolean);
+      let rows = [];
+      for (const stmtText of stmts) {
+        const stmt = db2.prepare(stmtText);
+        if (/^\s*(SELECT|WITH)/i.test(stmtText)) rows = stmt.all(...bindings);
+        else stmt.run(...bindings);
+      }
+      return { toArray: () => rows };
+    } } },
+    acceptWebSocket(ws, tags) { sockets2.push({ ws, tags }); },
+    getWebSockets(tag) {
+      return sockets2.filter((x) => !tag || x.tags.includes(tag))
+        .filter((x) => !x.ws.closed).map((x) => x.ws);
+    },
+    setWebSocketAutoResponse() {},
+    async blockConcurrencyWhile(fn) { await fn(); },
+  };
+  const relay2 = new RelayDO(ctx2, env);
+  const req2 = (path, { method = "GET", body, cookie, headers = {} } = {}) =>
+    relay2.fetch(new Request(`https://relay.example${path}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...headers,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    }));
+  return { relay2, req2 };
+}
+
+{
+  const { req2 } = makeRelay({ SETUP_TOKEN: "s3cret-setup-token" });
+  await sleep(20);
+  let r = await req2("/api/setup/status");
+  assert.deepEqual(await r.json(), { needsSetup: true, setupTokenRequired: true });
+  r = await req2("/api/setup", { method: "POST", body: { username: "admin", password: "correct horse battery" } });
+  assert.equal(r.status, 401, "setup without token rejected");
+  r = await req2("/api/setup", { method: "POST", body: { username: "admin", password: "correct horse battery", setupToken: "wrong" } });
+  assert.equal(r.status, 401, "setup with wrong token rejected");
+  r = await req2("/api/setup", { method: "POST", body: { username: "admin", password: "correct horse battery", setupToken: "s3cret-setup-token" } });
+  assert.equal(r.status, 200, "setup with token accepted");
+}
+{
+  const { req2 } = makeRelay();
+  await sleep(20);
+  let r = await req2("/api/setup", { method: "POST", body: { username: "admin", password: "correct horse battery" } });
+  assert.equal(r.status, 200);
+  // successful logins do not consume the failure budget
+  for (let i = 0; i < 12; i++) {
+    r = await req2("/api/auth/login", { method: "POST", body: { username: "admin", password: "correct horse battery" } });
+    assert.equal(r.status, 200, `successful login ${i + 1} not rate-limited`);
+  }
+  for (let i = 0; i < 10; i++) {
+    r = await req2("/api/auth/login", { method: "POST", body: { username: "admin", password: "wrong wrong wrong" } });
+    assert.equal(r.status, 401);
+  }
+  r = await req2("/api/auth/login", { method: "POST", body: { username: "admin", password: "correct horse battery" } });
+  assert.equal(r.status, 429, "11th attempt after 10 failures is rate-limited");
+  assert.ok(Number(r.headers.get("retry-after")) > 0, "Retry-After present");
+}
+
+
+// ---- remote pause: permission, signed envelope, audit, offline ----
+// lock-only user cannot pause (pause needs canUnlock, like unlock)
+res = await req("/api/users", { method: "POST", cookie: adminCookie, body: { username: "lockonly", password: "lockonlypass1", role: "User" } });
+const lockOnly = await res.json();
+res = await req("/api/auth/login", { method: "POST", body: { username: "lockonly", password: "lockonlypass1" } });
+const lockOnlyCookie = res.headers.get("set-cookie").split(";")[0];
+res = await req(`/api/devices/${pair3.deviceId}/assignment`, { method: "PUT", cookie: adminCookie, body: { userId: lockOnly.id, canView: true, canLock: true, canUnlock: false } });
+assert.equal(res.status, 200);
+res = await req(`/api/devices/${pair3.deviceId}/pause`, { method: "POST", cookie: lockOnlyCookie, body: { password: "master123", minutes: 15 } });
+assert.equal(res.status, 403, "lock-only user cannot pause");
+res = await req("/api/audit?limit=100", { cookie: adminCookie });
+assert.ok((await res.json()).some((e) =>
+  e.actor === "lockonly" && e.action === "remote_pause" && e.result === "denied"),
+  "denied pause is audited");
+// pause duration validation mirrors unlock
+for (const minutes of [0, 241, 1.5, "15"]) {
+  res = await req(`/api/devices/${pair2.deviceId}/pause`, {
+    method: "POST", cookie: adminCookie, body: { password: "master", minutes },
+  });
+  assert.equal(res.status, 400, `pause minutes=${minutes} rejected`);
+}
+res = await req(`/api/devices/${pair2.deviceId}/pause`, {
+  method: "POST", cookie: adminCookie, body: { minutes: 15 },
+});
+assert.equal(res.status, 400, "pause without password rejected");
+// signed pause envelope carries type/minutes/password; audit does not
+const pauseP = req(`/api/devices/${pair2.deviceId}/pause`, {
+  method: "POST", cookie: adminCookie, body: { password: "pause-master-9", minutes: 30 },
+});
+await sleep(100);
+const pauseEnv = JSON.parse(ws2.sent.at(-1)).envelope;
+assert.equal(pauseEnv.type, "pause");
+assert.equal(pauseEnv.minutes, 30);
+assert.equal(pauseEnv.password, "pause-master-9");
+assert.equal(pauseEnv.expiresAtUnix - pauseEnv.issuedAtUnix, 60);
+const pauseSig = Uint8Array.from(atob(pauseEnv.signature), (c) => c.charCodeAt(0));
+assert.ok(await crypto.subtle.verify(
+  { name: "ECDSA", hash: "SHA-256" }, pub, pauseSig,
+  new TextEncoder().encode(await canonicalEnvelope(pauseEnv))),
+  "pause envelope signature verifies");
+assert.equal(await crypto.subtle.verify(
+  { name: "ECDSA", hash: "SHA-256" }, pub, pauseSig,
+  new TextEncoder().encode(await canonicalEnvelope({ ...pauseEnv, type: "unlock" }))),
+  false, "pause envelope cannot be replayed as unlock");
+await relay.webSocketMessage(ws2, JSON.stringify({
+  type: "command_result",
+  result: { commandId: pauseEnv.id, success: true, code: "ok", message: "Paused for 30 minutes.", lockoutSeconds: null,
+            status: { protectionActive: true, locked: false, pausedUntilUtc: new Date(Date.now() + 30 * 60000).toISOString(), unlockedUntilUtc: null, usbUnlocked: false, reportedAtUtc: new Date().toISOString() } },
+}));
+res = await pauseP;
+assert.equal((await res.json()).success, true);
+res = await req("/api/audit?limit=100", { cookie: adminCookie });
+const pauseAudit = (await res.json()).find((e) =>
+  e.action === "remote_pause" && e.result === "ok");
+assert.ok(pauseAudit, "remote_pause audited");
+assert.equal(pauseAudit.detail, "minutes=30");
+assert.ok(!JSON.stringify(db.prepare("SELECT * FROM audit").all())
+  .includes("pause-master-9"), "pause password leaked into audit");
+// offline pause fails fast, never queued
+const offlineCode = await makePairingCode({ canView: true, canLock: true, canUnlock: true });
+const offlinePair = await pairDevice(offlineCode, "Offline PC");
+res = await req(`/api/devices/${offlinePair.deviceId}/pause`, {
+  method: "POST", cookie: adminCookie, body: { password: "master123", minutes: 15 },
+});
+assert.equal((await res.json()).code, "offline", "offline pause fails fast");
+res = await req("/api/audit?limit=100", { cookie: adminCookie });
+assert.ok((await res.json()).some((e) =>
+  e.action === "remote_pause" && e.result === "offline"),
+  "offline pause is audited");
+
+// ---- self-service password change ----
+res = await req("/api/auth/login", { method: "POST", body: { username: "viewer", password: "viewerpass1" } });
+const viewerSessionA = res.headers.get("set-cookie").split(";")[0];
+res = await req("/api/auth/login", { method: "POST", body: { username: "viewer", password: "viewerpass1" } });
+const viewerSessionB = res.headers.get("set-cookie").split(";")[0];
+res = await req("/api/me/password", { method: "POST", body: { currentPassword: "viewerpass1", newPassword: "viewernewpass1" } });
+assert.equal(res.status, 401, "password change requires sign-in");
+res = await req("/api/me/password", { method: "POST", cookie: viewerSessionA, body: { currentPassword: "wrong wrong wrong", newPassword: "viewernewpass1" } });
+assert.equal(res.status, 401, "wrong current password rejected");
+res = await req("/api/me/password", { method: "POST", cookie: viewerSessionA, body: { currentPassword: "viewerpass1", newPassword: "short" } });
+assert.equal(res.status, 400, "short new password rejected (min 10, like user creation)");
+res = await req("/api/me/password", { method: "POST", cookie: viewerSessionA, body: { currentPassword: "viewerpass1", newPassword: "viewernewpass1" } });
+assert.equal(res.status, 200, "password change succeeds");
+assert.deepEqual(await res.json(), { ok: true });
+res = await req("/api/auth/me", { cookie: viewerSessionA });
+assert.equal(res.status, 200, "current session survives password change");
+res = await req("/api/auth/me", { cookie: viewerSessionB });
+assert.equal(res.status, 401, "other sessions invalidated by password change");
+res = await req("/api/auth/login", { method: "POST", body: { username: "viewer", password: "viewerpass1" } });
+assert.equal(res.status, 401, "old password no longer works");
+res = await req("/api/auth/login", { method: "POST", body: { username: "viewer", password: "viewernewpass1" } });
+assert.equal(res.status, 200, "new password works");
+res = await req("/api/audit?limit=100", { cookie: adminCookie });
+const pwAudit = (await res.json()).filter((e) => e.action === "password_changed");
+assert.ok(pwAudit.some((e) => e.actor === "viewer" && e.result === "ok"),
+  "password change audited");
+assert.ok(pwAudit.some((e) => e.actor === "viewer" && e.result === "failed"),
+  "failed password change audited");
+assert.ok(!JSON.stringify(db.prepare("SELECT * FROM audit").all())
+  .includes("viewernewpass1"), "new password leaked into audit");
+
+// legacy stored status is sanitized on read
+db.prepare("UPDATE devices SET last_status = ? WHERE id = ?").run(
+  JSON.stringify({ protectionActive: true, locked: true, evil: "<script>x</script>",
+    pausedUntilUtc: "junk", reportedAtUtc: "2026-01-01T00:00:00Z" }), pair2.deviceId);
+res = await req("/api/devices", { cookie: adminCookie });
+const legacyStatus = (await res.json()).find((d) => d.id === pair2.deviceId).status;
+assert.ok(!("evil" in legacyStatus));
+assert.equal(legacyStatus.pausedUntilUtc, null);
+
+// crypto helpers edge cases
+const { normalizePairingCode, newPairingCode, verifyPassword, timingSafeEqual } =
+  await import("../src/crypto.js");
+assert.equal(normalizePairingCode(12345), "");
+assert.equal(normalizePairingCode(null), "");
+assert.equal(normalizePairingCode(" abcd - efgh "), "ABCDEFGH");
+for (let i = 0; i < 200; i++) {
+  assert.match(newPairingCode(), /^[A-HJ-KM-NP-Z2-9]{4}-[A-HJ-KM-NP-Z2-9]{4}$/);
+}
+assert.equal(await verifyPassword("x", "garbage"), false);
+assert.equal(await verifyPassword(null, "garbage"), false);
+assert.equal(timingSafeEqual("abc", "abc"), true);
+assert.equal(timingSafeEqual("abc", "abd"), false);
+assert.equal(timingSafeEqual(null, "abc"), false);
+
 console.log("ALL RELAY TESTS PASSED");

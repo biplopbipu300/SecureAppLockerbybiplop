@@ -48,6 +48,42 @@ namespace SecureAppLocker.Core
                    !stored.StartsWith(Prefix + "$", StringComparison.Ordinal);
         }
 
+        /// <summary>
+        /// True for a stored value Verify() could ever accept:
+        /// well-formed PBKDF2, or a legacy DPAPI blob that actually
+        /// decrypts on this machine. Used to reject config updates
+        /// carrying a garbage hash (protection on, nobody can unlock).
+        /// Empty is well-formed (setup required).
+        /// </summary>
+        public static bool IsWellFormedStoredSecret(string? stored)
+        {
+            if (string.IsNullOrEmpty(stored))
+                return true;
+            try
+            {
+                if (stored.StartsWith(Prefix + "$", StringComparison.Ordinal))
+                {
+                    string[] parts = stored.Split('$');
+                    if (parts.Length != 4 || parts[0] != Prefix)
+                        return false;
+                    if (!int.TryParse(parts[1], out int iterations) ||
+                        iterations < MinIterations || iterations > MaxIterations)
+                        return false;
+                    byte[] salt = Convert.FromBase64String(parts[2]);
+                    byte[] hash = Convert.FromBase64String(parts[3]);
+                    return salt.Length is >= 8 and <= 64 &&
+                           hash.Length is >= 16 and <= 64;
+                }
+                // Legacy: must at least decrypt as a DPAPI blob here.
+                CryptoHelper.UnprotectLocalData(Convert.FromBase64String(stored));
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static bool Verify(string? password, string? stored)
         {
             if (string.IsNullOrEmpty(password) || string.IsNullOrEmpty(stored))

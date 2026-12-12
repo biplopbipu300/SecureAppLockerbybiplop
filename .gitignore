@@ -83,3 +83,25 @@ remote-agent.json
 
 # Inno Setup installer output
 installer/Output/
+
+# ==========================================
+# Secrets & local environment (never commit)
+# ==========================================
+.env
+.env.*
+!.env.example
+.dev.vars
+*.pfx
+*.p12
+*.pem
+*.key
+
+# ==========================================
+# Node / Cloudflare Wrangler (relay-worker)
+# (also covered by cloudflare/relay-worker/.gitignore)
+# ==========================================
+node_modules/
+.wrangler/
+
+# Local publish output (any casing / location)
+publish/

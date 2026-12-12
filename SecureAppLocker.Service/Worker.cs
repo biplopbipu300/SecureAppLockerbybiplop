@@ -68,6 +68,21 @@ namespace SecureAppLocker.Service
 		private readonly object _usbLock = new object();
 		private readonly object _lockoutLock = new object();
 		private readonly object _passwordUpgradeLock = new object();
+		// Serializes every password verification (check lockout ->
+		// PBKDF2 -> record failure) so parallel pipe connections
+		// cannot race past the failed-attempt lockout or turn the
+		// service into a parallel password-guessing oracle.
+		private readonly SemaphoreSlim _passwordGate = new SemaphoreSlim(1, 1);
+		// Silent (auto-unlock-on-match) attempts do not count toward
+		// lockout - they fire while the user is still typing - so
+		// they get their own rolling rate cap instead.
+		private readonly object _silentAttemptLock = new object();
+		private readonly Queue<DateTime> _silentAttempts = new Queue<DateTime>();
+		// PID -> process start ticks, to detect PID reuse: without
+		// this, a new process inheriting a dead approved/safe PID
+		// within one polling interval was never evaluated again.
+		private readonly ConcurrentDictionary<int, long> _pidStartTimes =
+			new ConcurrentDictionary<int, long>();
 		private int _failedAttempts = 0;
 		private DateTime? _lockoutUntilUtc = null;
 		private volatile bool _isUsbUnlocked = false;
@@ -100,7 +115,14 @@ namespace SecureAppLocker.Service
 					// Let LoadConfig handle default creation to ensure passwords are set
 				}
 
-				var newConfig = ConfigManager.LoadConfig();
+				if (!ConfigManager.TryLoadConfig(out var newConfig))
+				{
+					// Torn write / corrupt / tampered file: keep
+					// enforcing the last known-good config rather
+					// than dropping to an inactive default.
+					_logger.LogWarning("Config file unreadable; keeping last known-good configuration.");
+					return;
+				}
 				Interlocked.Exchange(ref _appConfig, newConfig);
 				Interlocked.Exchange(ref _usbRecheckRequested, 1);
 				NotifyTrayStatusChanged();
@@ -108,9 +130,7 @@ namespace SecureAppLocker.Service
 			}
 			catch (Exception ex)
 			{
-				_logger.LogError($"Failed to load config, self-healing... {ex.Message}");
-				var defaultCfg = ConfigManager.LoadConfig(); // This will recreate the default config properly if it doesn't exist
-				Interlocked.Exchange(ref _appConfig, defaultCfg);
+				_logger.LogError($"Failed to load config; keeping previous configuration. {ex.Message}");
 			}
 		}
 
@@ -350,6 +370,8 @@ namespace SecureAppLocker.Service
 
 			while (!token.IsCancellationRequested)
 			{
+			  try
+			  {
 				HashSet<int> currentTickPids = new HashSet<int>();
 				var currentConfig = _appConfig;
 
@@ -391,6 +413,23 @@ namespace SecureAppLocker.Service
 					{
 						currentTickPids.Add(p.Id);
 
+						// PID-reuse guard: same PID, different start
+						// time = a different process; forget every
+						// verdict recorded for its predecessor.
+						long startTicks = 0;
+						try { startTicks = p.StartTime.Ticks; } catch { }
+						if (startTicks != 0)
+						{
+							if (_pidStartTimes.TryGetValue(p.Id, out long seenStart) &&
+								seenStart != 0 && seenStart != startTicks)
+							{
+								_safePids.TryRemove(p.Id, out _);
+								_knownPids.TryRemove(p.Id, out _);
+								_approvedPids.TryRemove(p.Id, out _);
+							}
+							_pidStartTimes[p.Id] = startTicks;
+						}
+
 						if (_safePids.ContainsKey(p.Id) || _knownPids.ContainsKey(p.Id))
 							continue;
 
@@ -399,7 +438,7 @@ namespace SecureAppLocker.Service
 
 						if (!string.IsNullOrEmpty(procPath) && _pendingTrustedRuns.ContainsKey(procPath))
 						{
-							if (_pendingTrustedRuns.TryGetValue(procPath, out DateTime exp) && DateTime.Now < exp)
+							if (_pendingTrustedRuns.TryGetValue(procPath, out DateTime exp) && DateTime.UtcNow < exp)
 							{
 								_approvedPids.TryAdd(p.Id, "TRUSTED_RUN_ROOT");
 								_safePids.TryAdd(p.Id, true);
@@ -417,7 +456,8 @@ namespace SecureAppLocker.Service
 						bool inheritsImmunity = false;
 						int parentId = GetParentProcessId(p);
 						
-						if (parentId > 0 && _approvedPids.TryGetValue(parentId, out string? parentAppKey))
+						if (parentId > 0 && IsApprovedPid(parentId) &&
+							_approvedPids.TryGetValue(parentId, out string? parentAppKey))
 						{
 							if (parentAppKey == "TRUSTED_RUN_ROOT" || parentAppKey == "TRUSTED_CHILD")
 							{
@@ -499,6 +539,12 @@ namespace SecureAppLocker.Service
 					}
 				}
 
+				foreach (var pid in _pidStartTimes.Keys.ToList())
+				{
+					if (!currentTickPids.Contains(pid))
+						_pidStartTimes.TryRemove(pid, out _);
+				}
+
 				foreach (var pid in _safePids.Keys.ToList())
 				{
 					if (!currentTickPids.Contains(pid))
@@ -509,8 +555,20 @@ namespace SecureAppLocker.Service
 					}
 				}
 
-				int delay = currentConfig.PollingIntervalMs >= 50 ? currentConfig.PollingIntervalMs : 300;
+				int delay = Math.Clamp(currentConfig.PollingIntervalMs, 50, 2000);
 				await Task.Delay(delay, token);
+			  }
+			  catch (OperationCanceledException) when (token.IsCancellationRequested)
+			  {
+				break;
+			  }
+			  catch (Exception ex)
+			  {
+				// Enforcement must never die silently because one
+				// tick hit a bad process/config shape.
+				_logger.LogError(ex, "Process watcher tick failed; continuing.");
+				try { await Task.Delay(500, token); } catch { break; }
+			  }
 			}
 		}
 
@@ -529,6 +587,33 @@ namespace SecureAppLocker.Service
 			{ 
 			}
 			return -1;
+		}
+
+		// True only if the PID is approved AND still belongs to the
+		// process that was approved (start-time match when known).
+		private bool IsApprovedPid(int pid)
+		{
+			if (!_approvedPids.ContainsKey(pid))
+				return false;
+			if (!_pidStartTimes.TryGetValue(pid, out long recordedStart) || recordedStart == 0)
+				return true;
+			try
+			{
+				using var process = Process.GetProcessById(pid);
+				return process.StartTime.Ticks == recordedStart;
+			}
+			catch
+			{
+				return false;
+			}
+		}
+
+		private static void KillProcessTree(Process p)
+		{
+			// Whole tree: a protected app must not leave children it
+			// spawned during the polling interval running unlocked.
+			try { p.Kill(entireProcessTree: true); }
+			catch { try { p.Kill(); } catch { } }
 		}
 
 		private bool IsMatchWithWildcard(string pattern, string target)
@@ -602,12 +687,12 @@ namespace SecureAppLocker.Service
 
 				bool isGlobalUnlocked = (string.Equals(_appConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase) &&
 										_authCache.TryGetValue("GLOBAL_UNLOCK", out DateTime globalExpiry) &&
-										DateTime.Now < globalExpiry) ||
+										DateTime.UtcNow < globalExpiry) ||
 										(_authCache.TryGetValue("REMOTE_GLOBAL_UNLOCK", out DateTime remoteExpiry) &&
-										DateTime.Now < remoteExpiry);
+										DateTime.UtcNow < remoteExpiry);
 
 				bool isAppUnlocked = _authCache.TryGetValue(appKey, out DateTime appExpiry) &&
-									 DateTime.Now < appExpiry;
+									 DateTime.UtcNow < appExpiry;
 
 				bool isActiveAppImmunity = _approvedPids.Values.Contains(appKey);
 
@@ -619,7 +704,7 @@ namespace SecureAppLocker.Service
 				{
 					try
 					{
-						if (_approvedPids.ContainsKey(parentId))
+						if (_approvedPids.ContainsKey(parentId) && IsApprovedPid(parentId))
 						{
 							isParentApproved = true;
 						}
@@ -631,7 +716,14 @@ namespace SecureAppLocker.Service
 								parentName = parentProcess.ProcessName;
                                 string pNameLower = parentName.ToLowerInvariant();
 
-								if (pNameLower == "svchost" || pNameLower == "services" || pNameLower == "taskhostw" || pNameLower == "sihost" || pNameLower == "net")
+								string parentPath = string.Empty;
+								try { parentPath = parentProcess.MainModule?.FileName ?? string.Empty; } catch { }
+								bool isOsCoreParent =
+									(pNameLower == "svchost" || pNameLower == "services" || pNameLower == "taskhostw" || pNameLower == "sihost" || pNameLower == "net") &&
+									parentPath.StartsWith(
+										Environment.GetFolderPath(Environment.SpecialFolder.Windows) + "\\",
+										StringComparison.OrdinalIgnoreCase);
+								if (isOsCoreParent)
 								{
 									isParentApproved = true;
 									_logger.LogInformation($"Auto-bypass granted to {procName} because it was spawned by OS service: {parentName}");
@@ -706,7 +798,7 @@ namespace SecureAppLocker.Service
 						var keys = _activePrompts.Keys.ToList();
 						foreach (var k in keys)
 						{
-							if (_activePrompts.TryGetValue(k, out DateTime exp) && DateTime.Now > exp)
+							if (_activePrompts.TryGetValue(k, out DateTime exp) && DateTime.UtcNow > exp)
 								_activePrompts.TryRemove(k, out _);
 						}
 
@@ -716,14 +808,14 @@ namespace SecureAppLocker.Service
 					{
 						if (_activePrompts.TryGetValue(appKey, out DateTime expiry))
 						{
-							if (DateTime.Now < expiry) blockPrompt = true;
+							if (DateTime.UtcNow < expiry) blockPrompt = true;
 							else _activePrompts.TryRemove(appKey, out _);
 						}
 					}
 
 					if (blockPrompt || isGhostProcess)
 					{
-						p.Kill();
+						KillProcessTree(p);
                         if (isGhostProcess)
                         {
                             LogAudit(appKey, parentName, cmdLine ?? string.Empty);
@@ -742,7 +834,7 @@ namespace SecureAppLocker.Service
 				}
 				catch { }
 
-				p.Kill();
+				KillProcessTree(p);
 				_logger.LogInformation($"Process {procName} natively killed.");
 
 				if (_appConfig.EnableLogging)
@@ -761,7 +853,7 @@ namespace SecureAppLocker.Service
 		private void TriggerPasswordUI(string appKey, string targetPath)
 		{
 			// Mark the password prompt as triggered
-			_activePrompts[appKey] = DateTime.Now.AddMinutes(2);
+			_activePrompts[appKey] = DateTime.UtcNow.AddMinutes(2);
 			_pendingApps[appKey] = new AppInfo { FilePath = targetPath };
 
 			Task.Run(async () =>
@@ -778,6 +870,9 @@ namespace SecureAppLocker.Service
 						try
 						{
 							await pipeClient.ConnectAsync(1500);
+
+							if (!PipeServerGuard.IsExpectedServer(pipeClient, "SecureAppLocker.UI.exe"))
+								throw new InvalidOperationException("Trigger pipe server is not the SecureAppLocker UI.");
 
 							using (var writer = new StreamWriter(pipeClient))
 							{
@@ -931,10 +1026,75 @@ namespace SecureAppLocker.Service
 			}
 		}
 
+		// One request per connection, length-capped and time-capped:
+		// an interactive client must not be able to make the SYSTEM
+		// service buffer an unbounded line or hold a handler forever.
+		private static async Task<string?> ReadBoundedLineAsync(
+			StreamReader reader, int maxChars, TimeSpan timeout)
+		{
+			using var cts = new CancellationTokenSource(timeout);
+			var buffer = new char[4096];
+			var builder = new System.Text.StringBuilder();
+			while (builder.Length <= maxChars)
+			{
+				int read = await reader.ReadAsync(
+					buffer.AsMemory(0, Math.Min(buffer.Length, maxChars + 1 - builder.Length)),
+					cts.Token);
+				if (read == 0)
+					break;
+				for (int i = 0; i < read; i++)
+				{
+					if (buffer[i] == '\n')
+						return builder.ToString().TrimEnd('\r');
+					builder.Append(buffer[i]);
+				}
+			}
+			return builder.Length > maxChars ? null : builder.ToString().TrimEnd('\r');
+		}
+
+		// REMOTE_* commands are for the RemoteAgent service only
+		// (Session 0). A local interactive process must not be able
+		// to turn the app-specific password prompt into a timed
+		// global unlock, or lock via the remote path.
+		private bool IsSystemSessionClient(NamedPipeServerStream pipeServer)
+		{
+			try
+			{
+				if (!GetNamedPipeClientProcessId(pipeServer.SafePipeHandle, out uint pid) || pid == 0)
+					return false;
+				using var process = Process.GetProcessById((int)pid);
+				return process.SessionId == 0;
+			}
+			catch
+			{
+				return false;
+			}
+		}
+
+		// Rolling cap for silent auto-unlock attempts (see field note).
+		private bool TryAcquireSilentAttempt()
+		{
+			lock (_silentAttemptLock)
+			{
+				DateTime cutoff = DateTime.UtcNow.AddMinutes(-1);
+				while (_silentAttempts.Count > 0 && _silentAttempts.Peek() < cutoff)
+					_silentAttempts.Dequeue();
+				if (_silentAttempts.Count >= 20)
+					return false;
+				_silentAttempts.Enqueue(DateTime.UtcNow);
+				return true;
+			}
+		}
+
 		private async Task StartCommandPipeServerAsync(CancellationToken stoppingToken)
 		{
 			var pipeSecurity = CreateCommonPipeSecurity();
 			_logger.LogInformation("Command IPC Server is listening for UI signals on SecureAppLocker_CommandPipe.");
+			// First instance must be ours: if a squatter already owns
+			// the name, fail (and keep retrying) instead of sharing
+			// the pipe with it. Later instances may coexist with
+			// in-flight handlers.
+			bool firstInstance = true;
 
 			while (!stoppingToken.IsCancellationRequested)
 			{
@@ -945,8 +1105,10 @@ namespace SecureAppLocker.Service
 						PipeDirection.InOut,
 						NamedPipeServerStream.MaxAllowedServerInstances,
 						PipeTransmissionMode.Byte,
-						PipeOptions.Asynchronous,
+						PipeOptions.Asynchronous |
+							(firstInstance ? PipeOptions.FirstPipeInstance : PipeOptions.None),
 						4096, 4096, pipeSecurity);
+					firstInstance = false;
 
 					await pipeServer.WaitForConnectionAsync(stoppingToken);
 
@@ -958,7 +1120,7 @@ namespace SecureAppLocker.Service
 							using (var reader = new StreamReader(pipeServer))
 							using (var writer = new StreamWriter(pipeServer) { AutoFlush = true })
 							{
-								var request = await reader.ReadLineAsync();
+								var request = await ReadBoundedLineAsync(reader, 8192, TimeSpan.FromSeconds(10));
 								if (string.IsNullOrEmpty(request)) return;
 
 								if (request == "GET_UI_SETTINGS")
@@ -989,6 +1151,13 @@ namespace SecureAppLocker.Service
 									{
 										await writer.WriteLineAsync(BuildTrayStatusPayload());
 									}
+									return;
+								}
+
+								if (request == "REMOTE_LOCK_NOW" && !IsSystemSessionClient(pipeServer))
+								{
+									_logger.LogWarning("Rejected REMOTE_LOCK_NOW from a non-system client.");
+									if (pipeServer.IsConnected) await writer.WriteLineAsync("ERROR");
 									return;
 								}
 
@@ -1031,7 +1200,92 @@ namespace SecureAppLocker.Service
 								{
 									string command = request.Substring(0, separatorIndex);
 
-									if (command == "REMOTE_UNLOCK")
+									bool isPasswordCommand =
+										command == "REMOTE_UNLOCK" || command == "REMOTE_PAUSE" || command == "UNLOCK" ||
+										command == "UNLOCK_SILENT" || command == "TRUSTED_RUN" ||
+										command == "TRUSTED_RUN_SILENT" || command == "VERIFY_MASTER";
+									bool gateHeld = false;
+									if (isPasswordCommand)
+									{
+										gateHeld = await _passwordGate.WaitAsync(
+											TimeSpan.FromSeconds(30), stoppingToken);
+										if (!gateHeld)
+										{
+											if (pipeServer.IsConnected)
+												await writer.WriteLineAsync("LOCKED_OUT|30");
+											return;
+										}
+									}
+									try
+									{
+									if ((command == "REMOTE_UNLOCK" || command == "REMOTE_PAUSE") && !IsSystemSessionClient(pipeServer))
+									{
+										_logger.LogWarning($"Rejected {command} from a non-system client.");
+										if (pipeServer.IsConnected) await writer.WriteLineAsync("ERROR");
+										return;
+									}
+									else if (command == "REMOTE_PAUSE")
+									{
+										// Remote pause (via RemoteAgent + relay): the password
+										// gate is already held by the caller and the failed-attempt
+										// lockout is the same as REMOTE_UNLOCK; session-0 only
+										// (checked above). Pause supersedes any live unlock window:
+										// unlock caches are cleared so protection re-arms cleanly
+										// when the pause expires (LOCK_NOW clears the pause itself).
+										var parts = request.Split('|', 3);
+										if (parts.Length >= 3)
+										{
+											int minutes = int.TryParse(parts[1], out int parsedMinutes)
+												? Math.Clamp(parsedMinutes, 1, 240) : 5;
+											string password = parts[2];
+											var currentConfig = _appConfig;
+
+											int lockoutSec = GetRemainingLockoutSeconds(currentConfig);
+											if (lockoutSec > 0)
+											{
+												if (pipeServer.IsConnected) await writer.WriteLineAsync($"LOCKED_OUT|{lockoutSec}");
+												return;
+											}
+
+											if (VerifyMasterPassword(currentConfig, password))
+											{
+												ResetLockoutState();
+												currentConfig.PausedUntilUtc = DateTime.UtcNow.AddMinutes(minutes);
+												try
+												{
+													ConfigManager.SaveConfigLocal(currentConfig);
+												}
+												catch (Exception ex)
+												{
+													// Pause still applies in memory for this run;
+													// a restart would lose it (fail-secure).
+													_logger.LogWarning($"Failed to persist remote pause state: {ex.Message}");
+												}
+												_authCache.Clear();
+												_approvedPids.Clear();
+												_safePids.Clear();
+												NotifyTrayStatusChanged();
+												_logger.LogInformation($"Remote pause granted for {minutes} minutes.");
+												if (currentConfig.EnableLogging) LogManager.WriteLog("REMOTE_PAUSE", "ALL", $"Timeout: {minutes}m");
+												if (pipeServer.IsConnected) await writer.WriteLineAsync("SUCCESS");
+											}
+											else
+											{
+												var (lockedOut, value) = RecordFailedAttempt(currentConfig, "REMOTE_PAUSE");
+												string reply = lockedOut
+													? $"LOCKED_OUT|{value}"
+													: (value > 0 ? $"INVALID|{value}" : "INVALID");
+												if (pipeServer.IsConnected) await writer.WriteLineAsync(reply);
+												_logger.LogWarning("Invalid remote pause password attempt.");
+												if (currentConfig.EnableLogging) LogManager.WriteLog("INVALID_PASSWORD", "REMOTE_PAUSE", "Wrong master password entered remotely.");
+											}
+										}
+										else if (pipeServer.IsConnected)
+										{
+											await writer.WriteLineAsync("INVALID");
+										}
+									}
+									else if (command == "REMOTE_UNLOCK")
 							{
 								// Remote unlock (via RemoteAgent + relay). The master
 								// password is verified here, in the service, with the
@@ -1056,7 +1310,7 @@ namespace SecureAppLocker.Service
 									if (VerifyMasterPassword(currentConfig, password))
 									{
 										ResetLockoutState();
-										_authCache["REMOTE_GLOBAL_UNLOCK"] = DateTime.Now.AddMinutes(minutes);
+										_authCache["REMOTE_GLOBAL_UNLOCK"] = DateTime.UtcNow.AddMinutes(minutes);
 										NotifyTrayStatusChanged();
 										_logger.LogInformation($"Remote global unlock granted for {minutes} minutes.");
 										if (currentConfig.EnableLogging) LogManager.WriteLog("REMOTE_UNLOCK", "ALL", $"Timeout: {minutes}m");
@@ -1103,6 +1357,13 @@ namespace SecureAppLocker.Service
 												return;
 											}
 
+											if (isSilent && !TryAcquireSilentAttempt())
+											{
+												if (pipeServer.IsConnected)
+													await writer.WriteLineAsync("NO_MATCH");
+												return;
+											}
+
 											bool isValid = VerifyMasterPassword(currentConfig, password);
 											if (isValid)
 											{
@@ -1112,7 +1373,7 @@ namespace SecureAppLocker.Service
 
 												if (string.Equals(currentConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase))
 												{
-													_authCache["GLOBAL_UNLOCK"] = DateTime.Now.Add(cacheDuration);
+													_authCache["GLOBAL_UNLOCK"] = DateTime.UtcNow.Add(cacheDuration);
 													NotifyTrayStatusChanged();
 													_logger.LogInformation($"GLOBAL Access Granted for {cacheDuration.TotalMinutes} minutes.");
 													if (currentConfig.EnableLogging) LogManager.WriteLog("UNLOCK_GLOBAL", "ALL", $"Timeout: {configTimeout}m (Instant={configTimeout==0})");
@@ -1123,16 +1384,16 @@ namespace SecureAppLocker.Service
 
 													if (isTerminalEcosystem)
 													{
-														_authCache["cmd"] = DateTime.Now.Add(cacheDuration);
-														_authCache["powershell"] = DateTime.Now.Add(cacheDuration);
-														_authCache["pwsh"] = DateTime.Now.Add(cacheDuration);
-														_authCache["windowsterminal"] = DateTime.Now.Add(cacheDuration);
-														_authCache["wt"] = DateTime.Now.Add(cacheDuration);
-														_authCache["openconsole"] = DateTime.Now.Add(cacheDuration);
+														_authCache["cmd"] = DateTime.UtcNow.Add(cacheDuration);
+														_authCache["powershell"] = DateTime.UtcNow.Add(cacheDuration);
+														_authCache["pwsh"] = DateTime.UtcNow.Add(cacheDuration);
+														_authCache["windowsterminal"] = DateTime.UtcNow.Add(cacheDuration);
+														_authCache["wt"] = DateTime.UtcNow.Add(cacheDuration);
+														_authCache["openconsole"] = DateTime.UtcNow.Add(cacheDuration);
 													}
 													else
 													{
-														_authCache[appKey] = DateTime.Now.Add(cacheDuration);
+														_authCache[appKey] = DateTime.UtcNow.Add(cacheDuration);
 													}
 
 													_logger.LogInformation($"Access Granted for {appKey} for {cacheDuration.TotalMinutes} minutes.");
@@ -1211,11 +1472,17 @@ namespace SecureAppLocker.Service
 												return;
 											}
 
+											if (isSilent && !TryAcquireSilentAttempt())
+											{
+												if (pipeServer.IsConnected) await writer.WriteLineAsync("NO_MATCH");
+												return;
+											}
+
 											bool isValid = VerifyMasterPassword(currentConfig, password);
 											if (isValid)
 											{
 												ResetLockoutState();
-												_pendingTrustedRuns[targetPath] = DateTime.Now.AddSeconds(15);
+												_pendingTrustedRuns[targetPath] = DateTime.UtcNow.AddSeconds(15);
 												if (pipeServer.IsConnected) await writer.WriteLineAsync("SUCCESS");
 												_logger.LogInformation($"Pre-auth granted for Trusted Run. Waiting for: {targetPath}");
 											}
@@ -1293,6 +1560,11 @@ namespace SecureAppLocker.Service
 											_logger.LogInformation($"Prompt cancelled by user. Lock cleared for: {appKey}");
 										}
 									}
+									}
+									finally
+									{
+										if (gateHeld) _passwordGate.Release();
+									}
 								}
 							}
 						}
@@ -1325,8 +1597,12 @@ namespace SecureAppLocker.Service
 
 		private async Task StartConfigPipeServerAsync(CancellationToken stoppingToken)
 		{
-			var pipeSecurity = CreateCommonPipeSecurity();
+			// Administrators + SYSTEM only (see CreateConfigPipeSecurity).
+			// This previously used the common Interactive ACL, leaving
+			// impersonation as the only barrier.
+			var pipeSecurity = CreateConfigPipeSecurity();
 			_logger.LogInformation("Config IPC Server is listening for Manager signals.");
+			bool firstInstance = true;
 
 			while (!stoppingToken.IsCancellationRequested)
 			{
@@ -1337,8 +1613,10 @@ namespace SecureAppLocker.Service
 						PipeDirection.InOut,
 						NamedPipeServerStream.MaxAllowedServerInstances,
 						PipeTransmissionMode.Byte,
-						PipeOptions.Asynchronous,
+						PipeOptions.Asynchronous |
+							(firstInstance ? PipeOptions.FirstPipeInstance : PipeOptions.None),
 						4096, 4096, pipeSecurity);
+					firstInstance = false;
 
 					await pipeServer.WaitForConnectionAsync(stoppingToken);
 
@@ -1350,7 +1628,7 @@ namespace SecureAppLocker.Service
 							using (var reader = new StreamReader(pipeServer))
 							using (var writer = new StreamWriter(pipeServer) { AutoFlush = true })
 							{
-								var request = await reader.ReadLineAsync();
+								var request = await ReadBoundedLineAsync(reader, 1024 * 1024, TimeSpan.FromSeconds(30));
 								if (string.IsNullOrEmpty(request)) return;
 
 								int separatorIndex = request.IndexOf('|');
@@ -1375,12 +1653,20 @@ namespace SecureAppLocker.Service
 											_logger.LogInformation($"[DEBUG] IPC Server: Received UPDATE_CONFIG with JSON length {json.Length}");
 											var config = System.Text.Json.JsonSerializer.Deserialize<LockerConfig>(json, ConfigManager.JsonOptions);
 											if (config == null) throw new InvalidOperationException("Empty config payload.");
+											ConfigManager.Normalize(config);
+											if ((config.ProtectedApps.Count > 500 ||
+												 config.TrustedParents.Count > 200 ||
+												 config.TrustedCommands.Count > 200 ||
+												 config.UsbKeys.Count > 50) ||
+												!PasswordHasher.IsWellFormedStoredSecret(config.MasterPasswordHash) ||
+												!PasswordHasher.IsWellFormedStoredSecret(config.EncryptedRecoveryCode))
+											{
+												_logger.LogWarning("Rejected UPDATE_CONFIG with oversized lists or malformed stored secrets.");
+												if (pipeServer.IsConnected) await writer.WriteLineAsync("ERROR");
+												return;
+											}
 											if (config != null)
 											{
-												if (string.IsNullOrEmpty(config.MasterPasswordHash))
-													config.IsActive = false;
-												config.MaxFailedAttempts = Math.Clamp(config.MaxFailedAttempts, 3, 20);
-												config.LockoutDurationMinutes = Math.Clamp(config.LockoutDurationMinutes, 1, 60);
 												ConfigManager.SaveConfigLocal(config);
 												Interlocked.Exchange(ref _appConfig, config);
 												Interlocked.Exchange(ref _usbRecheckRequested, 1);
@@ -1464,15 +1750,15 @@ namespace SecureAppLocker.Service
 			if (currentConfig.IsActive &&
 				string.Equals(currentConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase) &&
 				_authCache.TryGetValue("GLOBAL_UNLOCK", out DateTime globalExpiry) &&
-				DateTime.Now < globalExpiry)
+				DateTime.UtcNow < globalExpiry)
 			{
-				globalUntilMs = new DateTimeOffset(globalExpiry.ToUniversalTime()).ToUnixTimeMilliseconds();
+				globalUntilMs = new DateTimeOffset(DateTime.SpecifyKind(globalExpiry, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
 			}
 			if (currentConfig.IsActive &&
 				_authCache.TryGetValue("REMOTE_GLOBAL_UNLOCK", out DateTime remoteExpiry) &&
-				DateTime.Now < remoteExpiry)
+				DateTime.UtcNow < remoteExpiry)
 			{
-				long remoteUntilMs = new DateTimeOffset(remoteExpiry.ToUniversalTime()).ToUnixTimeMilliseconds();
+				long remoteUntilMs = new DateTimeOffset(DateTime.SpecifyKind(remoteExpiry, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
 				globalUntilMs = Math.Max(globalUntilMs, remoteUntilMs);
 			}
 
@@ -1492,6 +1778,8 @@ namespace SecureAppLocker.Service
 				{
 					using var pipeClient = new NamedPipeClientStream(".", "SecureAppLocker_TriggerPipe", PipeDirection.Out, PipeOptions.Asynchronous);
 					await pipeClient.ConnectAsync(500);
+					if (!PipeServerGuard.IsExpectedServer(pipeClient, "SecureAppLocker.UI.exe"))
+						return;
 					using var writer = new StreamWriter(pipeClient) { AutoFlush = true };
 					await writer.WriteLineAsync(message);
 				}
@@ -1509,6 +1797,8 @@ namespace SecureAppLocker.Service
 				{
 					using var pipeClient = new NamedPipeClientStream(".", "SecureAppLocker_ManagerPipe", PipeDirection.Out, PipeOptions.Asynchronous);
 					await pipeClient.ConnectAsync(300);
+					if (!PipeServerGuard.IsExpectedServer(pipeClient, "SecureAppLocker.Manager.exe"))
+						return;
 					using var writer = new StreamWriter(pipeClient) { AutoFlush = true };
 					await writer.WriteLineAsync("PAUSE_CLEARED");
 				}

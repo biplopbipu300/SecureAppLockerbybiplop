@@ -23,7 +23,7 @@
     "Common.SaveIpcFailed": "Failed to save configuration via IPC.",
     "Common.SaveIpcUnavailable": "Failed to save configuration via IPC. Service might be unavailable.",
 
-    "Prompt.WindowTitle": "Windows Security",
+    "Prompt.WindowTitle": "SecureAppLocker",
     "Prompt.Title": "First, verify the master password.",
     "Prompt.PasswordLabel": "Password",
     "Prompt.PasswordPlaceholder": "Enter master password",
@@ -63,7 +63,7 @@
     "Auth.LockedOutCountdown": "Too many failed attempts. Try again in {0}.",
 
     "Recovery.Title": "Offline Master Password Recovery",
-    "Recovery.KeyPlaceholder": "Enter Recovery Key (SAL-XXXX...)",
+    "Recovery.KeyPlaceholder": "Enter Recovery Key",
     "Recovery.NewPasswordPlaceholder": "Enter New Master Password",
     "Recovery.ConfirmPasswordPlaceholder": "Confirm New Master Password",
     "Recovery.ResetButton": "Reset Password",
@@ -258,7 +258,7 @@
     "Language.Reloaded": "Language files reloaded.",
     "Language.OpenFolderFailed": "Failed to open Languages folder: {0}",
 
-    "About.Tagline": "System-level application locker for Windows by Osman Onur Koç",
+    "About.Tagline": "System-level application locker for Windows. Based on the original SecureAppLocker by Osman Onur Koç (MIT License).",
     "About.CopyVersion": "Copy version",
     "About.UpdatesTitle": "Updates",
     "About.DownloadUpdate": "Download on GitHub",
@@ -267,7 +267,7 @@
     "About.LinkGitHub": "GitHub Repository",
     "About.LinkReleases": "Releases & Changelog",
     "About.LinkIssues": "Report an Issue",
-    "About.LinkWebsite": "Developer Website (osmanonurkoc.com)",
+    "About.LinkWebsite": "Original project by Osman Onur Koç (upstream)",
     "About.LicenseTitle": "License",
     "About.LicenseDesc": "SecureAppLocker is open-source software released under the MIT License.",
     "About.LinkLicense": "View MIT License on GitHub",

@@ -241,12 +241,15 @@ namespace SecureAppLocker.UI
 			{
 				using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
 				await client.ConnectAsync(1500);
+				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+					return false;
 
 				using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
 				using var reader = new StreamReader(client, leaveOpen: true);
 
 				await writer.WriteLineAsync("GET_TRAY_STATUS");
-				string? payload = await reader.ReadLineAsync();
+				using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+				string? payload = await reader.ReadLineAsync(readTimeout.Token);
 
 				if (!string.IsNullOrWhiteSpace(payload))
 				{
@@ -272,12 +275,15 @@ namespace SecureAppLocker.UI
 			{
 				using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
 				await client.ConnectAsync(1500);
+				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+					return;
 
 				using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
 				using var reader = new StreamReader(client, leaveOpen: true);
 
 				await writer.WriteLineAsync("GET_UI_SETTINGS");
-				string? payload = await reader.ReadLineAsync();
+				using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+				string? payload = await reader.ReadLineAsync(readTimeout.Token);
 				if (string.IsNullOrWhiteSpace(payload))
 					return;
 
@@ -370,8 +376,14 @@ namespace SecureAppLocker.UI
 			Debug.WriteLine($"[SecureAppLocker hotkey] {message}");
 			try
 			{
+				// LocalAppData, not the install dir: Program Files
+				// is not writable by the interactive user.
+				string logDir = Path.Combine(
+					Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+					"SecureAppLocker");
+				Directory.CreateDirectory(logDir);
 				File.AppendAllText(
-					Path.Combine(AppContext.BaseDirectory, "ui_hotkey.log"),
+					Path.Combine(logDir, "ui_hotkey.log"),
 					$"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}\n");
 			}
 			catch
@@ -666,7 +678,15 @@ namespace SecureAppLocker.UI
 				AppendMenuW(hMenu, MF_STRING, new UIntPtr(CMD_OPEN_MANAGER), openManagerText);
 				SetMenuDefaultItem(hMenu, CMD_OPEN_MANAGER, 0);
 
-				bool canLockNow = _isActive && (state == TrayState.Paused || state == TrayState.GlobalUnlocked);
+				// Lock Now whenever protection is active. Paused /
+				// global-unlocked / USB-unlocked obviously need it;
+				// TrayState.Active ("locked") still offers it because
+				// app-specific unlock windows are invisible to the
+				// tray state, and re-locking is harmless (fail-secure:
+				// it wipes every unlock cache and any pause). Hidden
+				// only when protection is disabled, where locking
+				// would do nothing.
+				bool canLockNow = _isActive && state != TrayState.Disabled;
 				if (canLockNow)
 				{
 					AppendMenuW(hMenu, MF_STRING, new UIntPtr(CMD_LOCK_NOW), lockNowText);
@@ -699,12 +719,15 @@ namespace SecureAppLocker.UI
 			{
 				using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
 				await client.ConnectAsync(2000);
+				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+					return;
 
 				using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
 				using var reader = new StreamReader(client, leaveOpen: true);
 
 				await writer.WriteLineAsync("LOCK_NOW");
-				string? response = await reader.ReadLineAsync();
+				using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+				string? response = await reader.ReadLineAsync(timeout.Token);
 
 				if (response == "SUCCESS")
 				{
@@ -757,6 +780,8 @@ namespace SecureAppLocker.UI
 			{
 				using var client = new NamedPipeClientStream(".", "SecureAppLocker_ManagerPipe", PipeDirection.Out, PipeOptions.Asynchronous);
 				await client.ConnectAsync(150);
+				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Manager.exe"))
+					return false;
 				using var writer = new StreamWriter(client) { AutoFlush = true };
 				await writer.WriteLineAsync("ACTIVATE");
 				return true;

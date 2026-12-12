@@ -5,7 +5,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d"
-    Title="Windows Security">
+    Title="SecureAppLocker">
 
 	<Grid>
 		<Grid.RowDefinitions>
@@ -59,7 +59,7 @@
                                        VerticalAlignment="Center"/>
 						</StackPanel>
 					</Grid>
-					<PasswordBox x:Name="PasswordInput" 
+					<PasswordBox x:Name="PasswordInput" AutomationProperties.Name="Master password"
                                  PlaceholderText="Enter master password" 
                                  GotFocus="PasswordInput_GotFocus"
                                  KeyDown="PasswordInput_KeyDown"
@@ -82,10 +82,10 @@
 					<ColumnDefinition Width="*" />
 				</Grid.ColumnDefinitions>
 
-				<Button x:Name="SubmitButton" Content="OK" Style="{ThemeResource AccentButtonStyle}" 
+				<Button x:Name="SubmitButton" Content="OK" AutomationProperties.Name="Unlock" Style="{ThemeResource AccentButtonStyle}"
                         HorizontalAlignment="Stretch" Margin="0,0,4,0" Click="SubmitButton_Click"/>
 
-				<Button x:Name="CancelButton" Content="Cancel" 
+				<Button x:Name="CancelButton" Content="Cancel" AutomationProperties.Name="Cancel"
                         HorizontalAlignment="Stretch" Grid.Column="1" Margin="4,0,0,0" Click="CancelButton_Click"/>
 			</Grid>
 		</Border>

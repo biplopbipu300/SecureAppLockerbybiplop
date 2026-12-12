@@ -23,7 +23,7 @@
     "Common.SaveIpcFailed": "Yapılandırma IPC üzerinden kaydedilemedi.",
     "Common.SaveIpcUnavailable": "Yapılandırma IPC üzerinden kaydedilemedi. Servis çalışmıyor olabilir.",
 
-    "Prompt.WindowTitle": "Windows Güvenliği",
+    "Prompt.WindowTitle": "SecureAppLocker",
     "Prompt.Title": "Önce ana parolayı doğrulayın.",
     "Prompt.PasswordLabel": "Parola",
     "Prompt.PasswordPlaceholder": "Ana parolayı girin",
@@ -63,7 +63,7 @@
     "Auth.LockedOutCountdown": "Çok fazla hatalı deneme. {0} sonra tekrar deneyin.",
 
     "Recovery.Title": "Çevrimdışı Ana Parola Kurtarma",
-    "Recovery.KeyPlaceholder": "Kurtarma Anahtarını Girin (SAL-XXXX...)",
+    "Recovery.KeyPlaceholder": "Kurtarma Anahtarını Girin",
     "Recovery.NewPasswordPlaceholder": "Yeni Ana Parolayı Girin",
     "Recovery.ConfirmPasswordPlaceholder": "Yeni Ana Parolayı Onaylayın",
     "Recovery.ResetButton": "Parolayı Sıfırla",
@@ -258,7 +258,7 @@
     "Language.Reloaded": "Dil dosyaları yeniden yüklendi.",
     "Language.OpenFolderFailed": "Languages klasörü açılamadı: {0}",
 
-    "About.Tagline": "Osman Onur Koç tarafından geliştirilen Windows için sistem düzeyinde uygulama kilitleyici",
+    "About.Tagline": "Windows için sistem düzeyinde uygulama kilitleyici. Osman Onur Koç tarafından geliştirilen özgün SecureAppLocker temel alınmıştır (MIT Lisansı).",
     "About.CopyVersion": "Sürümü kopyala",
     "About.UpdatesTitle": "Güncellemeler",
     "About.DownloadUpdate": "GitHub'dan İndir",
@@ -267,7 +267,7 @@
     "About.LinkGitHub": "GitHub Deposu",
     "About.LinkReleases": "Sürümler ve Değişiklik Günlüğü",
     "About.LinkIssues": "Sorun Bildir",
-    "About.LinkWebsite": "Geliştirici Web Sitesi (osmanonurkoc.com)",
+    "About.LinkWebsite": "Osman Onur Koç tarafından geliştirilen özgün proje (upstream)",
     "About.LicenseTitle": "Lisans",
     "About.LicenseDesc": "SecureAppLocker, MIT Lisansı altında yayımlanan açık kaynaklı bir yazılımdır.",
     "About.LinkLicense": "GitHub'da MIT Lisansını Görüntüle",

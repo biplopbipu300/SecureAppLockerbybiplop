@@ -8,6 +8,10 @@ namespace SecureAppLocker.Manager
 	public partial class App : Application
 	{
 		private MainWindow? _mainWindow;
+		// Held for the process lifetime. The activation pipe alone
+		// could be squatted by another process, making Manager exit
+		// believing an instance already exists.
+		private static System.Threading.Mutex? _instanceMutex;
 
 		public App()
 		{
@@ -18,8 +22,11 @@ namespace SecureAppLocker.Manager
 		{
 			base.OnLaunched(args);
 
-			if (TryActivateExistingInstance())
+			_instanceMutex = new System.Threading.Mutex(
+				true, "Local\\SecureAppLockerManager", out bool createdNew);
+			if (!createdNew)
 			{
+				TryActivateExistingInstance();
 				Environment.Exit(0);
 				return;
 			}

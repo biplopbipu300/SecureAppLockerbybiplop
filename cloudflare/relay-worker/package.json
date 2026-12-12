@@ -9,12 +9,12 @@
   "name": "secureapplocker-relay-worker",
   "private": true,
   "scripts": {
-    "check": "node --check src/index.js && node --check src/relay.js && node --check src/crypto.js",
+    "check": "node --check src/index.js && node --check src/relay.js && node --check src/crypto.js && node --check ../../SecureAppLocker.Relay/wwwroot/app.js && node --check ../../SecureAppLocker.Relay/wwwroot/sw.js",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
     "tail": "wrangler tail",
-    "test": "node test/relay.test.mjs"
+    "test": "node test/relay.test.mjs && node test/pwa.test.mjs"
   },
   "type": "module",
-  "version": "0.1.0"
+  "version": "1.0.0"
 }

@@ -58,7 +58,10 @@ You need: a free Cloudflare account and Node.js ≥ 22 on your PC
    Verify your email.
 2. **Pick a workers.dev subdomain** when prompted (or later under
    Workers & Pages → your account subdomain). Your relay will live
-   at `https://secureapplocker-relay.<your-subdomain>.workers.dev`.
+   at `https://<worker-name>.<your-subdomain>.workers.dev`
+   (the production deployment is
+   `https://applockbybiplop.biplopbipu300.workers.dev`, worker name
+   `applockbybiplop` in `wrangler.toml`).
 3. **Deploy — option A, Wrangler CLI:**
    ```bash
    cd cloudflare/relay-worker
@@ -75,7 +78,11 @@ You need: a free Cloudflare account and Node.js ≥ 22 on your PC
    `npx wrangler deploy`. Every push then redeploys. (The repo is
    private; Cloudflare's GitHub app needs access to it.)
 5. **First run:** open your `*.workers.dev` URL. The PWA shows
-   "Create admin account" exactly once — you are the admin. Then
+   "Create admin account" exactly once — you are the admin. Do this
+   **before sharing the URL with anyone**: whoever completes setup
+   first becomes admin and setup then locks permanently. Protect the
+   Cloudflare account with a strong password + 2FA (it holds the
+   relay database and signing key). Then
    Pair device → generate a code → on the PC, Manager → Protection
    → Remote Access → relay address = your workers.dev URL, enter
    the code → Pair this PC. The agent detects the `*.workers.dev`

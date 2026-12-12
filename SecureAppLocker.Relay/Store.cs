@@ -120,7 +120,17 @@ public sealed class RelayStore
         if (!File.Exists(_filePath))
             return new RelayData();
         string json = File.ReadAllText(_filePath);
-        return JsonSerializer.Deserialize<RelayData>(json, _json) ?? new RelayData();
+        var data = JsonSerializer.Deserialize<RelayData>(json, _json) ?? new RelayData();
+        // A hand-edited / partially migrated file must not NRE the
+        // whole relay on first use. (Unparseable JSON still fails
+        // startup loudly rather than reopening first-run setup.)
+        data.Users ??= new();
+        data.Devices ??= new();
+        data.Assignments ??= new();
+        data.PairingCodes ??= new();
+        data.Sessions ??= new();
+        data.Audit ??= new();
+        return data;
     }
 
     /// <summary>Run <paramref name="work"/> under the store lock and
@@ -152,14 +162,19 @@ public sealed class RelayStore
     public void Audit(string actor, string action, string result,
         RelayDevice? device = null, string? detail = null)
     {
+        // Cap every field: some inputs are attacker-controlled
+        // (e.g. the username on a failed login).
+        static string Cap(string? value, int max) =>
+            value == null ? string.Empty
+            : value.Length > max ? value[..max] : value;
         Mutate(data => data.Audit.Add(new AuditEntry
         {
-            Actor = actor,
-            Action = action,
-            Result = result,
+            Actor = Cap(actor, 128),
+            Action = Cap(action, 64),
+            Result = Cap(result, 64),
             DeviceId = device?.Id,
-            DeviceName = device?.Name,
-            Detail = detail,
+            DeviceName = device == null ? null : Cap(device.Name, 64),
+            Detail = detail == null ? null : Cap(detail, 256),
         }));
     }
 
@@ -177,6 +192,12 @@ public sealed class RelayStore
     {
         string tmp = _filePath + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(_data, _json));
+        if (!OperatingSystem.IsWindows())
+        {
+            // Hashes + audit trail: owner-only on Unix.
+            File.SetUnixFileMode(tmp,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
         File.Move(tmp, _filePath, overwrite: true);
     }
 }
@@ -208,12 +229,23 @@ public sealed class SigningKeyProvider : IDisposable
             {
                 Key = CommandSigning.CreateKey();
                 Directory.CreateDirectory(dataDirectory);
-                File.WriteAllText(keyPath, CommandSigning.ExportPrivateKeyPem(Key));
-                if (!OperatingSystem.IsWindows())
+                if (OperatingSystem.IsWindows())
                 {
-                    // Owner read/write only on Unix.
-                    File.SetUnixFileMode(keyPath,
-                        UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    File.WriteAllText(keyPath, CommandSigning.ExportPrivateKeyPem(Key));
+                }
+                else
+                {
+                    // Create owner-only from the first byte; writing
+                    // then chmod-ing leaves a readable window.
+                    var options = new FileStreamOptions
+                    {
+                        Mode = FileMode.CreateNew,
+                        Access = FileAccess.Write,
+                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    };
+                    using var stream = new FileStream(keyPath, options);
+                    using var writer = new StreamWriter(stream);
+                    writer.Write(CommandSigning.ExportPrivateKeyPem(Key));
                 }
             }
         }
@@ -255,6 +287,20 @@ public sealed class RateLimiter
     public bool TryAcquire(string key, int maxAttempts, TimeSpan window)
     {
         var now = DateTimeOffset.UtcNow;
+        // Bound memory: attacker-chosen keys (IP+username) would
+        // otherwise accumulate forever.
+        if (_hits.Count > 4096)
+        {
+            foreach (var entry in _hits)
+            {
+                lock (entry.Value)
+                {
+                    entry.Value.RemoveAll(t => t <= now.AddHours(-1));
+                    if (entry.Value.Count == 0)
+                        _hits.TryRemove(entry.Key, out _);
+                }
+            }
+        }
         var list = _hits.GetOrAdd(key, _ => new List<DateTimeOffset>());
         lock (list)
         {

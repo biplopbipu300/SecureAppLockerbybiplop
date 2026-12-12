@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.SignalR;
@@ -80,6 +82,10 @@ app.Use(async (context, next) =>
         "default-src 'self'; script-src 'self'; style-src 'self'; " +
         "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; " +
         "base-uri 'self'; form-action 'self'";
+    if (context.Request.IsHttps)
+        headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
+    if (context.Request.Path.StartsWithSegments("/api"))
+        headers["Cache-Control"] = "no-store";
     await next();
 });
 
@@ -110,6 +116,12 @@ RelayUser? CurrentUser(HttpContext ctx, RelayStore store)
         return user is { Disabled: false } ? user : null;
     });
 }
+
+string? CurrentSessionTokenHash(HttpContext ctx) =>
+    ctx.Request.Cookies.TryGetValue(SessionCookie, out string? token) &&
+    !string.IsNullOrEmpty(token)
+        ? Tokens.Hash(token)
+        : null;
 
 bool CsrfOk(HttpContext ctx) =>
     ctx.Request.Headers["X-Requested-With"].FirstOrDefault() == "XMLHttpRequest";
@@ -177,6 +189,16 @@ object DeviceDto(RelayData data, RelayUser user, RelayDevice device,
         ownerUsername = owner?.Username,
         status = device.LastStatus,
         permissions = new { canView = perms.View, canLock = perms.Lock, canUnlock = perms.Unlock },
+        // The assignment's own permissions. Distinct from
+        // `permissions` for admins (who always have all three);
+        // the PWA Manage form must edit these, not the admin's.
+        // Null when the device is unassigned (Cloudflare parity).
+        assignmentPermissions = assignment == null ? (object?)null : new
+        {
+            canView = assignment.CanView,
+            canLock = assignment.CanLock,
+            canUnlock = assignment.CanUnlock,
+        },
     };
 }
 
@@ -188,26 +210,51 @@ app.MapGet("/healthz", (RelayStore store) => Results.Json(new
     needsSetup = store.Read(d => d.Users.Count == 0),
 }));
 
+// Optional first-run hardening, mirroring the Cloudflare relay's
+// SETUP_TOKEN secret: when RELAY_SETUP_TOKEN is set, claiming the
+// admin account also requires that token (PWA sends setupToken).
+string? setupToken = Environment.GetEnvironmentVariable("RELAY_SETUP_TOKEN");
+bool SetupTokenRequired() => !string.IsNullOrEmpty(setupToken);
+bool SetupTokenOk(string? given)
+{
+    if (!SetupTokenRequired()) return true;
+    // Compare SHA-256 digests in fixed time so neither length nor
+    // prefix leaks through timing (same approach as Cloudflare).
+    byte[] givenHash = SHA256.HashData(Encoding.UTF8.GetBytes(given ?? string.Empty));
+    byte[] requiredHash = SHA256.HashData(Encoding.UTF8.GetBytes(setupToken!));
+    return CryptographicOperations.FixedTimeEquals(givenHash, requiredHash);
+}
+
 app.MapGet("/api/setup/status", (RelayStore store) => Results.Json(new
 {
     needsSetup = store.Read(d => d.Users.Count == 0),
+    setupTokenRequired = SetupTokenRequired(),
 }));
 
-app.MapPost("/api/setup", (HttpContext ctx, SetupRequest req, RelayStore store) =>
+app.MapPost("/api/setup", (HttpContext ctx, SetupRequest req, RelayStore store, RateLimiter limiter) =>
 {
     if (!CsrfOk(ctx)) return Error(400, "Missing request header.");
+    string setupIp = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    if (!limiter.TryAcquire($"setup:{setupIp}", maxAttempts: 10,
+            window: TimeSpan.FromMinutes(5)))
+        return Error(429, "Too many setup attempts. Try again in a few minutes.");
+    if (!SetupTokenOk(req.SetupToken))
+        return Error(401, "Invalid setup token.");
     if (!ValidUsername(req.Username))
         return Error(400, "Username must be 3-32 characters (letters, digits, _ . -).");
     if (!ValidPassword(req.Password))
         return Error(400, "Password must be at least 10 characters.");
 
+    // Hash before taking the store lock (PBKDF2 is ~0.3 s; holding
+    // the lock through it stalls every other request).
+    string passwordHash = RelayPasswordHasher.Hash(req.Password!);
     RelayUser? created = store.Mutate(data =>
     {
         if (data.Users.Count > 0) return null; // setup already done
         var admin = new RelayUser
         {
             Username = req.Username!,
-            PasswordHash = RelayPasswordHasher.Hash(req.Password!),
+            PasswordHash = passwordHash,
             Role = "Admin",
         };
         data.Users.Add(admin);
@@ -265,6 +312,40 @@ app.MapGet("/api/auth/me", (HttpContext ctx, RelayStore store) =>
     return user == null ? Error(401, "Not signed in.") : Results.Json(UserDto(user));
 });
 
+// Self-service relay-account password change: verify the current
+// password (rate-limited, failures audited), then invalidate every
+// OTHER session; the session making the change stays signed in.
+app.MapPost("/api/me/password",
+    (HttpContext ctx, ChangePasswordRequest req, RelayStore store, RateLimiter limiter) =>
+{
+    if (!CsrfOk(ctx)) return Error(400, "Missing request header.");
+    var user = CurrentUser(ctx, store);
+    if (user == null) return Error(401, "Not signed in.");
+    if (!limiter.TryAcquire($"password-change:{user.Id}",
+            maxAttempts: 10, window: TimeSpan.FromMinutes(5)))
+        return Error(429, "Too many password attempts. Try again in a few minutes.");
+    if (!ValidPassword(req.NewPassword))
+        return Error(400, "Password must be at least 10 characters.");
+    if (!RelayPasswordHasher.Verify(req.CurrentPassword, user.PasswordHash))
+    {
+        store.Audit(user.Username, "password_changed", "failed");
+        return Error(401, "Current password is incorrect.");
+    }
+
+    string newPasswordHash = RelayPasswordHasher.Hash(req.NewPassword!);
+    string? currentTokenHash = CurrentSessionTokenHash(ctx);
+    store.Mutate(data =>
+    {
+        var target = data.Users.FirstOrDefault(u => u.Id == user.Id);
+        if (target == null) return;
+        target.PasswordHash = newPasswordHash;
+        data.Sessions.RemoveAll(s =>
+            s.UserId == user.Id && s.TokenHash != currentTokenHash);
+    });
+    store.Audit(user.Username, "password_changed", "ok");
+    return Results.Json(new { ok = true });
+});
+
 // ----------------------------- devices ------------------------------
 
 app.MapGet("/api/devices",
@@ -289,8 +370,12 @@ async Task<CommandResult> DispatchAsync(
     {
         CommandTypes.Lock => "remote_lock",
         CommandTypes.Unlock => "remote_unlock",
+        CommandTypes.Pause => "remote_pause",
         _ => "remote_status",
     };
+    // Unlock and pause both carry password + minutes in the
+    // signed envelope; the relay never stores/logs the password.
+    bool carriesPassword = type is CommandTypes.Unlock or CommandTypes.Pause;
 
     if (!connections.TryGet(device.Id, out string connectionId))
     {
@@ -308,8 +393,8 @@ async Task<CommandResult> DispatchAsync(
     {
         DeviceId = device.Id,
         Type = type,
-        Minutes = type == CommandTypes.Unlock ? Math.Clamp(minutes, 1, 240) : 0,
-        Password = type == CommandTypes.Unlock ? password : null,
+        Minutes = carriesPassword ? Math.Clamp(minutes, 1, 240) : 0,
+        Password = carriesPassword ? password : null,
         IssuedAtUnix = now.ToUnixTimeSeconds(),
         ExpiresAtUnix = now.AddSeconds(60).ToUnixTimeSeconds(),
         Nonce = Tokens.NewToken(16),
@@ -336,9 +421,33 @@ async Task<CommandResult> DispatchAsync(
         envelope.Password = null; // drop the secret reference promptly
     }
 
+    // The agent is authenticated but not trusted to shape stored /
+    // audited data: whitelist the code, cap the message, and drop
+    // absurd status timestamps.
+    string[] knownCodes =
+    {
+        "ok", "invalid_password", "locked_out", "expired", "replay",
+        "bad_signature", "service_unavailable", "unknown_command",
+        "wrong_device", "offline", "timeout",
+    };
+    if (!knownCodes.Contains(result.Code))
+        result.Code = "service_unavailable";
+    result.Message = (result.Message ?? string.Empty) is { Length: > 200 } m
+        ? m[..200] : result.Message ?? string.Empty;
+    result.CommandId = envelope.Id;
+    if (result.LockoutSeconds is < 0 or > 86400)
+        result.LockoutSeconds = null;
     if (result.Status != null)
     {
         var status = result.Status;
+        var statusNow = DateTimeOffset.UtcNow;
+        if (status.PausedUntilUtc is { } paused &&
+            (paused < statusNow.AddDays(-1) || paused > statusNow.AddDays(7)))
+            status.PausedUntilUtc = null;
+        if (status.UnlockedUntilUtc is { } unlocked &&
+            (unlocked < statusNow.AddDays(-1) || unlocked > statusNow.AddDays(7)))
+            status.UnlockedUntilUtc = null;
+        status.ReportedAtUtc = statusNow;
         store.Mutate(data =>
         {
             var d = data.Devices.FirstOrDefault(x => x.Id == device.Id);
@@ -350,7 +459,7 @@ async Task<CommandResult> DispatchAsync(
         });
     }
     store.Audit(actor.Username, action, result.Code, device,
-        type == CommandTypes.Unlock ? $"minutes={envelope.Minutes}" : null);
+        carriesPassword ? $"minutes={envelope.Minutes}" : null);
     events.PublishDevicesChanged();
     return result;
 }
@@ -358,11 +467,21 @@ async Task<CommandResult> DispatchAsync(
 async Task<IResult> DeviceCommandAsync(
     HttpContext ctx, string id, string type, UnlockRequest? unlock,
     RelayStore store, SigningKeyProvider signing, DeviceConnections connections,
-    IHubContext<DeviceHub> hub, EventBroadcaster events)
+    IHubContext<DeviceHub> hub, EventBroadcaster events, RateLimiter limiter)
 {
     if (!CsrfOk(ctx)) return Error(400, "Missing request header.");
     var user = CurrentUser(ctx, store);
     if (user == null) return Error(401, "Not signed in.");
+    // Bound command spam / audit flooding per user+device+type.
+    // Password-carrying commands (unlock/pause) get the tighter
+    // Cloudflare-parity limit; guessing is also bounded by the
+    // PC's own failed-attempt lockout.
+    bool carriesPassword = type is CommandTypes.Unlock or CommandTypes.Pause;
+    if (!limiter.TryAcquire($"cmd:{user.Id}:{id}:{type}",
+            maxAttempts: carriesPassword ? 10 : 30,
+            window: carriesPassword
+                ? TimeSpan.FromMinutes(5) : TimeSpan.FromMinutes(1)))
+        return Error(429, "Too many commands. Try again in a minute.");
 
     var (device, perms) = store.Read(data =>
     {
@@ -371,12 +490,27 @@ async Task<IResult> DeviceCommandAsync(
     });
     if (device == null || !perms.Item1) return Error(404, "Device not found.");
     if (type == CommandTypes.Lock && !perms.Item2)
+    {
+        store.Audit(user.Username, "remote_lock", "denied", device);
         return Error(403, "You do not have lock permission for this device.");
-    if (type == CommandTypes.Unlock && !perms.Item3)
+    }
+    // Pause requires the unlock permission: it suspends
+    // protection just like an unlock window does.
+    if (carriesPassword && !perms.Item3)
+    {
+        store.Audit(user.Username,
+            type == CommandTypes.Pause ? "remote_pause" : "remote_unlock",
+            "denied", device);
         return Error(403, "You do not have unlock permission for this device.");
-    if (type == CommandTypes.Unlock &&
-        (string.IsNullOrEmpty(unlock?.Password) || unlock.Password.Length > 256))
-        return Error(400, "Unlock requires the device master password.");
+    }
+    if (carriesPassword)
+    {
+        string label = type == CommandTypes.Pause ? "Pause" : "Unlock";
+        if (string.IsNullOrEmpty(unlock?.Password) || unlock.Password.Length > 256)
+            return Error(400, $"{label} requires the device master password.");
+        if (unlock.Minutes is < 1 or > 240) // null (omitted) is allowed
+            return Error(400, $"{label} duration must be 1-240 minutes.");
+    }
 
     var result = await DispatchAsync(user, device, type,
         unlock?.Minutes ?? 5, unlock?.Password,
@@ -386,22 +520,31 @@ async Task<IResult> DeviceCommandAsync(
 
 app.MapPost("/api/devices/{id}/lock", (
     HttpContext ctx, string id, RelayStore store, SigningKeyProvider signing,
-    DeviceConnections connections, IHubContext<DeviceHub> hub, EventBroadcaster events) =>
+    DeviceConnections connections, IHubContext<DeviceHub> hub, EventBroadcaster events,
+    RateLimiter limiter) =>
     DeviceCommandAsync(ctx, id, CommandTypes.Lock, null,
-        store, signing, connections, hub, events));
+        store, signing, connections, hub, events, limiter));
 
 app.MapPost("/api/devices/{id}/status", (
     HttpContext ctx, string id, RelayStore store, SigningKeyProvider signing,
-    DeviceConnections connections, IHubContext<DeviceHub> hub, EventBroadcaster events) =>
+    DeviceConnections connections, IHubContext<DeviceHub> hub, EventBroadcaster events,
+    RateLimiter limiter) =>
     DeviceCommandAsync(ctx, id, CommandTypes.Status, null,
-        store, signing, connections, hub, events));
+        store, signing, connections, hub, events, limiter));
 
 app.MapPost("/api/devices/{id}/unlock", (
     HttpContext ctx, string id, UnlockRequest req, RelayStore store,
     SigningKeyProvider signing, DeviceConnections connections,
-    IHubContext<DeviceHub> hub, EventBroadcaster events) =>
+    IHubContext<DeviceHub> hub, EventBroadcaster events, RateLimiter limiter) =>
     DeviceCommandAsync(ctx, id, CommandTypes.Unlock, req,
-        store, signing, connections, hub, events));
+        store, signing, connections, hub, events, limiter));
+
+app.MapPost("/api/devices/{id}/pause", (
+    HttpContext ctx, string id, UnlockRequest req, RelayStore store,
+    SigningKeyProvider signing, DeviceConnections connections,
+    IHubContext<DeviceHub> hub, EventBroadcaster events, RateLimiter limiter) =>
+    DeviceCommandAsync(ctx, id, CommandTypes.Pause, req,
+        store, signing, connections, hub, events, limiter));
 
 app.MapPost("/api/devices/lock-all", async (
     HttpContext ctx, RelayStore store, SigningKeyProvider signing,
@@ -414,13 +557,12 @@ app.MapPost("/api/devices/lock-all", async (
     var targets = store.Read(data => data.Devices
         .Where(d => !d.Revoked && Permissions(data, user, d).Lock)
         .ToList());
-    var results = new List<object>();
-    foreach (var device in targets)
+    var results = await Task.WhenAll(targets.Select(async device =>
     {
         var result = await DispatchAsync(user, device, CommandTypes.Lock, 0, null,
             store, signing, connections, hub, events);
-        results.Add(new { deviceId = device.Id, name = device.Name, result });
-    }
+        return new { deviceId = device.Id, name = device.Name, result };
+    }));
     return Results.Json(results);
 });
 
@@ -438,14 +580,23 @@ app.MapPut("/api/devices/{id}/assignment", (
     {
         var device = data.Devices.FirstOrDefault(d => d.Id == id && !d.Revoked);
         if (device == null) return "Device not found.";
+        // Validate first: Mutate persists even on the error path, so
+        // removing before this check used to wipe the assignment
+        // when the user id was wrong.
+        if (!string.IsNullOrEmpty(req.UserId) &&
+            data.Users.All(u => u.Id != req.UserId))
+            return "User not found.";
         data.Assignments.RemoveAll(a => a.DeviceId == id);
         if (!string.IsNullOrEmpty(req.UserId))
         {
-            if (data.Users.All(u => u.Id != req.UserId)) return "User not found.";
             data.Assignments.Add(new DeviceAssignment
             {
                 DeviceId = id, UserId = req.UserId,
-                CanView = req.CanView, CanLock = req.CanLock, CanUnlock = req.CanUnlock,
+                // Lock/unlock without view is unusable (commands
+                // require view first); normalize instead of
+                // storing a dead permission set.
+                CanView = req.CanView || req.CanLock || req.CanUnlock,
+                CanLock = req.CanLock, CanUnlock = req.CanUnlock,
             });
         }
         return null;
@@ -500,7 +651,7 @@ app.MapPost("/api/pairing-codes", (
     if (!user.IsAdmin) return Error(403, "Admin only.");
 
     string ownerId = string.IsNullOrEmpty(req.OwnerUserId) ? user.Id : req.OwnerUserId;
-    if (store.Read(d => d.Users.All(u => u.Id != ownerId)))
+    if (store.Read(d => d.Users.All(u => u.Id != ownerId || u.Disabled)))
         return Error(404, "Owner user not found.");
 
     string code = Tokens.NewPairingCode();
@@ -510,7 +661,7 @@ app.MapPost("/api/pairing-codes", (
         CodeHash = Tokens.Hash(Tokens.NormalizePairingCode(code)),
         CreatedByUserId = user.Id,
         OwnerUserId = ownerId,
-        CanView = req.CanView,
+        CanView = req.CanView || req.CanLock || req.CanUnlock,
         CanLock = req.CanLock,
         CanUnlock = req.CanUnlock,
         ExpiresAtUtc = expires,
@@ -543,13 +694,15 @@ app.MapPost("/api/pair", (
             p.CodeHash == codeHash && p.RedeemedAtUtc == null &&
             p.ExpiresAtUtc > DateTimeOffset.UtcNow);
         if (pairing == null) return null;
+        if (data.Users.All(u => u.Id != pairing.OwnerUserId || u.Disabled))
+            return null; // owner gone/disabled: do not create an orphan device
         pairing.RedeemedAtUtc = DateTimeOffset.UtcNow; // one-time use
 
         var created = new RelayDevice
         {
             Name = deviceName,
             CredentialHash = Tokens.Hash(credential),
-            AgentVersion = req.AgentVersion,
+            AgentVersion = req.AgentVersion is { Length: > 32 } v ? v[..32] : req.AgentVersion,
         };
         data.Devices.Add(created);
         data.Assignments.Add(new DeviceAssignment
@@ -603,6 +756,7 @@ app.MapPost("/api/users", (HttpContext ctx, CreateUserRequest req, RelayStore st
         return Error(400, "Password must be at least 10 characters.");
     string role = req.Role == "Admin" ? "Admin" : "User";
 
+    string newPasswordHash = RelayPasswordHasher.Hash(req.Password!);
     RelayUser? created = store.Mutate(data =>
     {
         if (data.Users.Any(u => string.Equals(
@@ -611,7 +765,7 @@ app.MapPost("/api/users", (HttpContext ctx, CreateUserRequest req, RelayStore st
         var newUser = new RelayUser
         {
             Username = req.Username!,
-            PasswordHash = RelayPasswordHasher.Hash(req.Password!),
+            PasswordHash = newPasswordHash,
             Role = role,
         };
         data.Users.Add(newUser);
@@ -632,6 +786,8 @@ app.MapPut("/api/users/{id}", (
     if (req.NewPassword != null && !ValidPassword(req.NewPassword))
         return Error(400, "Password must be at least 10 characters.");
 
+    string? resetPasswordHash = req.NewPassword == null
+        ? null : RelayPasswordHasher.Hash(req.NewPassword);
     string? error = store.Mutate(data =>
     {
         var target = data.Users.FirstOrDefault(u => u.Id == id);
@@ -642,9 +798,9 @@ app.MapPut("/api/users/{id}", (
             return "Cannot demote or disable the last active admin.";
         if (req.Role is "Admin" or "User") target.Role = req.Role;
         if (req.Disabled.HasValue) target.Disabled = req.Disabled.Value;
-        if (req.NewPassword != null)
+        if (resetPasswordHash != null)
         {
-            target.PasswordHash = RelayPasswordHasher.Hash(req.NewPassword);
+            target.PasswordHash = resetPasswordHash;
             // Password reset signs the user out everywhere.
             data.Sessions.RemoveAll(s => s.UserId == id);
         }
@@ -765,9 +921,12 @@ app.Run();
 
 // ------------------------- request DTOs -----------------------------
 
-public sealed record SetupRequest(string? Username, string? Password);
+public sealed record SetupRequest(string? Username, string? Password, string? SetupToken);
 public sealed record LoginRequest(string? Username, string? Password);
-public sealed record UnlockRequest(string? Password, int Minutes);
+public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
+// Minutes null = omitted (defaults to 5, Cloudflare parity);
+// when present it must be 1-240.
+public sealed record UnlockRequest(string? Password, int? Minutes);
 public sealed record PairingCodeRequest(
     string? OwnerUserId, bool CanView, bool CanLock, bool CanUnlock);
 public sealed record AssignmentRequest(

@@ -25,6 +25,12 @@ namespace SecureAppLocker.Manager
     public sealed partial class MainWindow : Window
     {
         private LockerConfig _config = new LockerConfig();
+        // True only when the user explicitly paused/resumed in this
+        // Manager session and that change has not been saved yet.
+        // Otherwise saves preserve the on-disk PausedUntilUtc, so a
+        // remote pause (service-persisted) is not wiped by an
+        // unrelated settings save from a stale Manager window.
+        private bool _pauseChangedLocally;
         private readonly DispatcherTimer _pauseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private string? _latestReleaseUrl;
         private bool _isCheckingUpdates;
@@ -289,6 +295,25 @@ namespace SecureAppLocker.Manager
             }
         }
 
+        // Pause state to write on save: the local value only if the
+        // user just changed it here; otherwise adopt the on-disk
+        // value (remote pause set / LOCK_NOW clear by the service)
+        // and sync the UI state to it.
+        private DateTime? PausedUntilForSave(DateTime? onDisk)
+        {
+            if (_pauseChangedLocally)
+            {
+                _pauseChangedLocally = false;
+                if (_config.PausedUntilUtc.HasValue &&
+                    DateTime.UtcNow >= _config.PausedUntilUtc.Value)
+                    _config.PausedUntilUtc = null;
+                return _config.PausedUntilUtc;
+            }
+            _config.PausedUntilUtc = onDisk.HasValue &&
+                DateTime.UtcNow < onDisk.Value ? onDisk : null;
+            return _config.PausedUntilUtc;
+        }
+
         // Fresh config from disk (preserves password/recovery/USB state)
         // overlaid with the current UI state.
         private LockerConfig BuildConfigFromUiState()
@@ -298,7 +323,7 @@ namespace SecureAppLocker.Manager
             config.PollingIntervalMs = _config.PollingIntervalMs;
             config.UnlockMode = _config.UnlockMode;
             config.IsActive = _config.IsActive;
-            config.PausedUntilUtc = _config.PausedUntilUtc;
+            config.PausedUntilUtc = PausedUntilForSave(config.PausedUntilUtc);
             config.EnableLogging = _config.EnableLogging;
             config.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
             config.HotkeyEnabled = _config.HotkeyEnabled;
@@ -392,6 +417,13 @@ namespace SecureAppLocker.Manager
                             return;
                         }
 
+                        if (newPasswordBox.Password.Length < 8)
+                        {
+                            errorTextBlock.Text = LocalizationManager.T("Password.TooShortError", "Master password must be at least 8 characters.");
+                            errorTextBlock.Visibility = Visibility.Visible;
+                            return;
+                        }
+
                         recoveryCode = GenerateRecoveryCode();
                         var tempConfig = BuildConfigFromUiState();
                         tempConfig.MasterPasswordHash = PasswordHasher.Hash(newPasswordBox.Password);
@@ -437,7 +469,7 @@ namespace SecureAppLocker.Manager
 
         private async Task<bool> ShowRecoveryDialogAsync()
         {
-            var recoveryCodeBox = new TextBox { PlaceholderText = LocalizationManager.T("Recovery.KeyPlaceholder", "Enter Recovery Key (SAL-XXXX...)"), Margin = new Thickness(0, 0, 0, 8) };
+            var recoveryCodeBox = new TextBox { PlaceholderText = LocalizationManager.T("Recovery.KeyPlaceholder", "Enter Recovery Key"), Margin = new Thickness(0, 0, 0, 8) };
             var newPasswordBox = new PasswordBox { PlaceholderText = LocalizationManager.T("Recovery.NewPasswordPlaceholder", "Enter New Master Password"), Margin = new Thickness(0, 0, 0, 8) };
             var confirmPasswordBox = new PasswordBox { PlaceholderText = LocalizationManager.T("Recovery.ConfirmPasswordPlaceholder", "Confirm New Master Password") };
             var errorTextBlock = new TextBlock { Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red), Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
@@ -480,6 +512,15 @@ namespace SecureAppLocker.Manager
                     if (string.IsNullOrEmpty(newPasswordBox.Password) || newPasswordBox.Password != confirmPasswordBox.Password)
                     {
                         errorTextBlock.Text = LocalizationManager.T("Recovery.PasswordMismatch", "New passwords do not match or are empty.");
+                        errorTextBlock.Visibility = Visibility.Visible;
+                        deferral.Complete();
+                        return;
+                    }
+
+                    if (newPasswordBox.Password.Length < 8 ||
+                        !Regex.IsMatch(newPasswordBox.Password, PasswordRegex))
+                    {
+                        errorTextBlock.Text = LocalizationManager.T("Password.TooShortError", "Master password must be at least 8 characters (English letters, numbers, standard punctuation).");
                         errorTextBlock.Visibility = Visibility.Visible;
                         deferral.Complete();
                         return;
@@ -572,6 +613,7 @@ namespace SecureAppLocker.Manager
         private void LoadConfiguration()
         {
             _config = ConfigManager.LoadConfig();
+            _pauseChangedLocally = false;
             LocalizationManager.LoadLanguage(_config.Language);
             PopulateLanguagesComboBox();
 
@@ -1839,8 +1881,12 @@ namespace SecureAppLocker.Manager
             if (selectedRadio != null && selectedRadio.Tag != null)
                 _config.UnlockMode = selectedRadio.Tag.ToString() ?? "AppSpecific";
 
-            _config.TimeoutMinutes = (int)TimeoutNumberBox.Value;
-            _config.PollingIntervalMs = (int)PollingIntervalBox.Value;
+            _config.TimeoutMinutes = double.IsNaN(TimeoutNumberBox.Value)
+                ? 5 : Math.Clamp((int)TimeoutNumberBox.Value, 0, 1440);
+            _config.PollingIntervalMs = double.IsNaN(PollingIntervalBox.Value)
+                ? 300 : Math.Clamp((int)PollingIntervalBox.Value, 50, 2000);
+            TimeoutNumberBox.Value = _config.TimeoutMinutes;
+            PollingIntervalBox.Value = _config.PollingIntervalMs;
             await SaveConfigAndNotifyAsync(LocalizationManager.T("Protection.SettingsSaved", "Protection settings saved successfully."));
         }
 
@@ -1963,14 +2009,21 @@ namespace SecureAppLocker.Manager
             File.Move(tmp, path, overwrite: true);
         }
 
+        private static string RemoteJsonString(
+            System.Text.Json.Nodes.JsonObject json, string key)
+        {
+            try { return json[key]?.GetValue<string>() ?? string.Empty; }
+            catch { return string.Empty; } // wrong-typed value in file
+        }
+
         private void LoadRemoteEnrollment()
         {
             if (RemoteRelayUrlBox == null || RemoteStatusText == null) return;
             var json = LoadRemoteAgentJson();
-            string relayUrl = json["relayUrl"]?.GetValue<string>() ?? string.Empty;
-            string pairingCode = json["pairingCode"]?.GetValue<string>() ?? string.Empty;
-            string deviceId = json["deviceId"]?.GetValue<string>() ?? string.Empty;
-            string credential = json["credentialProtected"]?.GetValue<string>() ?? string.Empty;
+            string relayUrl = RemoteJsonString(json, "relayUrl");
+            string pairingCode = RemoteJsonString(json, "pairingCode");
+            string deviceId = RemoteJsonString(json, "deviceId");
+            string credential = RemoteJsonString(json, "credentialProtected");
 
             RemoteRelayUrlBox.Text = relayUrl;
             RemoteStatusText.Text =
@@ -1985,10 +2038,14 @@ namespace SecureAppLocker.Manager
         {
             string relayUrl = RemoteRelayUrlBox.Text.Trim().TrimEnd('/');
             string pairingCode = RemotePairingCodeBox.Text.Trim();
+            // https only (http loopback for dev): the pairing code,
+            // device credential and unlock passwords transit here.
             if (!Uri.TryCreate(relayUrl, UriKind.Absolute, out Uri? uri) ||
-                (uri.Scheme != "https" && uri.Scheme != "http"))
+                !string.IsNullOrEmpty(uri.UserInfo) ||
+                !string.IsNullOrEmpty(uri.Query) ||
+                !(uri.Scheme == "https" || (uri.Scheme == "http" && uri.IsLoopback)))
             {
-                RemoteStatusText.Text = "Enter a valid relay address, e.g. https://relay.example.com";
+                RemoteStatusText.Text = "Enter a valid https relay address, e.g. https://relay.example.com";
                 return;
             }
             if (string.IsNullOrEmpty(pairingCode))
@@ -1997,11 +2054,19 @@ namespace SecureAppLocker.Manager
                 return;
             }
 
-            var json = LoadRemoteAgentJson();
-            json["relayUrl"] = relayUrl;
-            json["pairingCode"] = pairingCode;
-            json["deviceName"] = Environment.MachineName;
-            SaveRemoteAgentJson(json);
+            try
+            {
+                var json = LoadRemoteAgentJson();
+                json["relayUrl"] = relayUrl;
+                json["pairingCode"] = pairingCode;
+                json["deviceName"] = Environment.MachineName;
+                SaveRemoteAgentJson(json);
+            }
+            catch (Exception ex)
+            {
+                RemoteStatusText.Text = $"Could not save pairing: {ex.Message}";
+                return;
+            }
             RemotePairingCodeBox.Text = string.Empty;
             LoadRemoteEnrollment();
         }
@@ -2010,13 +2075,22 @@ namespace SecureAppLocker.Manager
         {
             // Local unpair: clear credential + code so the agent stops
             // connecting. Also unpair in the web app to revoke relay-side.
-            var json = LoadRemoteAgentJson();
-            json["pairingCode"] = string.Empty;
-            json["deviceId"] = string.Empty;
-            json["credentialProtected"] = string.Empty;
-            json["relayPublicKeyPem"] = string.Empty;
-            json["transport"] = string.Empty;
-            SaveRemoteAgentJson(json);
+            try
+            {
+                var json = LoadRemoteAgentJson();
+                json["pairingCode"] = string.Empty;
+                json["deviceId"] = string.Empty;
+                json["credentialProtected"] = string.Empty;
+                json["relayPublicKeyPem"] = string.Empty;
+                json["transport"] = string.Empty;
+                json["pairedAtUtc"] = null;
+                SaveRemoteAgentJson(json);
+            }
+            catch (Exception ex)
+            {
+                RemoteStatusText.Text = $"Could not unpair: {ex.Message}";
+                return;
+            }
             LoadRemoteEnrollment();
         }
 
@@ -2406,6 +2480,12 @@ namespace SecureAppLocker.Manager
                 if (string.IsNullOrWhiteSpace(filePath))
                     return;
 
+                if (new System.IO.FileInfo(filePath).Length > 5 * 1024 * 1024)
+                {
+                    ShowError(LocalizationManager.T("BackupLogs.InvalidBackup", "The selected file is not a valid SecureAppLocker backup."));
+                    return;
+                }
+
                 string json = System.IO.File.ReadAllText(filePath, System.Text.Encoding.UTF8);
                 if (!TryValidateBackupJson(json))
                 {
@@ -2606,7 +2686,8 @@ namespace SecureAppLocker.Manager
                 using var doc = System.Text.Json.JsonDocument.Parse(json);
                 return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
                        doc.RootElement.TryGetProperty("SchemaVersion", out var version) &&
-                       version.ValueKind == System.Text.Json.JsonValueKind.Number;
+                       version.ValueKind == System.Text.Json.JsonValueKind.Number &&
+                       version.TryGetInt32(out int schema) && schema == 1;
             }
             catch
             {
@@ -2637,6 +2718,12 @@ namespace SecureAppLocker.Manager
             if (!Regex.IsMatch(newPass, PasswordRegex))
             {
                 ShowError(LocalizationManager.T("Password.InvalidCharsError", "Password contains invalid characters. Use only English letters, numbers, and standard punctuation."));
+                return;
+            }
+
+            if (newPass.Length < 8)
+            {
+                ShowError(LocalizationManager.T("Password.TooShortError", "Master password must be at least 8 characters."));
                 return;
             }
 
@@ -2831,11 +2918,8 @@ namespace SecureAppLocker.Manager
                 freshConfig.PollingIntervalMs = _config.PollingIntervalMs;
                 freshConfig.UnlockMode = _config.UnlockMode;
                 freshConfig.IsActive = _config.IsActive;
-                if (_config.PausedUntilUtc.HasValue && DateTime.UtcNow >= _config.PausedUntilUtc.Value)
-                {
-                    _config.PausedUntilUtc = null;
-                }
-                freshConfig.PausedUntilUtc = _config.PausedUntilUtc;
+                freshConfig.PausedUntilUtc =
+                    PausedUntilForSave(freshConfig.PausedUntilUtc);
                 freshConfig.EnableLogging = _config.EnableLogging;
                 freshConfig.AutoUnlockOnMatch = _config.AutoUnlockOnMatch;
                 freshConfig.HotkeyEnabled = _config.HotkeyEnabled;
@@ -2852,13 +2936,21 @@ namespace SecureAppLocker.Manager
 
                 bool success = await ConfigManager.SaveConfigViaIPCAsync(freshConfig);
                 if (success)
+                {
+                    // Reflect any pause adopted from disk (remote pause).
+                    UpdatePauseUiState();
                     ShowSuccess(message ?? LocalizationManager.T("Common.ConfigSaved", "Configuration saved successfully."));
+                }
                 else
+                {
                     ShowError(LocalizationManager.T("Common.SaveIpcUnavailable", "Failed to save configuration via IPC. Service might be unavailable."));
+                    LoadConfiguration(); // resync: UI must not show unsaved state
+                }
             }
             catch (Exception ex)
             {
                 ShowError(LocalizationManager.F("Common.SaveFailed", "Failed to save configuration: {0}", ex.Message));
+                LoadConfiguration();
             }
         }
 
@@ -2898,6 +2990,7 @@ namespace SecureAppLocker.Manager
             {
                 _config.IsActive = DeactivateSwitch.IsOn;
                 _config.PausedUntilUtc = null;
+                _pauseChangedLocally = true;
                 UpdatePauseUiState();
                 await SaveConfigAndNotifyAsync(_config.IsActive
                     ? LocalizationManager.T("Protection.ActivatedMsg", "Protection Activated.")
@@ -2912,6 +3005,7 @@ namespace SecureAppLocker.Manager
             if (sender is Button btn && btn.Tag is string tag && int.TryParse(tag, out int minutes) && minutes > 0)
             {
                 _config.PausedUntilUtc = DateTime.UtcNow.AddMinutes(minutes);
+                _pauseChangedLocally = true;
                 UpdatePauseUiState();
                 await SaveConfigAndNotifyAsync(LocalizationManager.F("Protection.PausedMsg", "Protection paused for {0} minutes. It will auto-rearm automatically.", minutes));
             }
@@ -2922,6 +3016,7 @@ namespace SecureAppLocker.Manager
             if (_config == null) return;
 
             _config.PausedUntilUtc = null;
+            _pauseChangedLocally = true;
             UpdatePauseUiState();
             await SaveConfigAndNotifyAsync(LocalizationManager.T("Protection.ResumedMsg", "Protection resumed."));
         }
@@ -2930,7 +3025,21 @@ namespace SecureAppLocker.Manager
         {
             if (_config.PausedUntilUtc.HasValue && DateTime.UtcNow >= _config.PausedUntilUtc.Value)
             {
+                // A remote pause may have extended the window on
+                // disk since this Manager last looked; adopt it
+                // instead of expiring the UI (and later saves).
+                DateTime? onDisk = null;
+                try { onDisk = ConfigManager.LoadConfig().PausedUntilUtc; }
+                catch { /* fall through to expiry */ }
+                if (!_pauseChangedLocally && onDisk.HasValue &&
+                    DateTime.UtcNow < onDisk.Value)
+                {
+                    _config.PausedUntilUtc = onDisk;
+                    UpdatePauseUiState();
+                    return;
+                }
                 _config.PausedUntilUtc = null;
+                _pauseChangedLocally = true;
                 UpdatePauseUiState();
                 ShowSuccess(LocalizationManager.T("Protection.PauseExpiredMsg", "Timed pause expired. Protection is active again."));
                 return;
@@ -2978,11 +3087,16 @@ namespace SecureAppLocker.Manager
                 using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
                 await client.ConnectAsync(1500);
 
+                // VERIFY_MASTER carries the master password.
+                if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+                    return null;
+
                 using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
                 using var reader = new StreamReader(client, leaveOpen: true);
 
                 await writer.WriteLineAsync(request);
-                return await reader.ReadLineAsync();
+                using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
+                return await reader.ReadLineAsync(timeout.Token);
             }
             catch
             {
@@ -3041,15 +3155,20 @@ namespace SecureAppLocker.Manager
                     using var server = NamedPipeServerStreamAcl.Create(
                         "SecureAppLocker_ManagerPipe",
                         PipeDirection.In,
-                        NamedPipeServerStream.MaxAllowedServerInstances,
+                        1,
                         PipeTransmissionMode.Byte,
-                        PipeOptions.Asynchronous,
+                        PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
                         0, 0, pipeSecurity);
 
                     await server.WaitForConnectionAsync();
 
                     using var reader = new StreamReader(server);
-                    string? message = await reader.ReadLineAsync();
+                    using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    char[] buffer = new char[256];
+                    int read = await reader.ReadAsync(buffer.AsMemory(), readTimeout.Token);
+                    string? message = read > 0
+                        ? new string(buffer, 0, read).Trim()
+                        : null;
                     if (message == "ACTIVATE")
                     {
                         DispatcherQueue.TryEnqueue(BringToFront);
@@ -3059,6 +3178,7 @@ namespace SecureAppLocker.Manager
                         DispatcherQueue.TryEnqueue(() =>
                         {
                             _config.PausedUntilUtc = null;
+                            _pauseChangedLocally = true;
                             UpdatePauseUiState();
                         });
                     }

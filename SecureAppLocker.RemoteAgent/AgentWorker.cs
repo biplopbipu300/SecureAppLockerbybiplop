@@ -7,6 +7,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using SecureAppLocker.Core;
 using SecureAppLocker.Protocol;
 
 namespace SecureAppLocker.RemoteAgent;
@@ -23,6 +24,7 @@ namespace SecureAppLocker.RemoteAgent;
 ///    &lt;=60 s, single-use nonce) before touching the local service.
 ///  - Executes via the existing SecureAppLocker_CommandPipe protocol:
 ///    REMOTE_LOCK_NOW, REMOTE_UNLOCK|{minutes}|{password},
+    ///    REMOTE_PAUSE|{minutes}|{password},
 ///    GET_TRAY_STATUS. The master password is verified only by the
 ///    local service, with its failed-attempt lockout.
 ///  - No inbound ports, no secrets in logs.
@@ -36,7 +38,10 @@ public sealed class AgentWorker : BackgroundService
     };
 
     private readonly ILogger<AgentWorker> _logger;
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
+    private readonly HttpClient _http = new(
+        new HttpClientHandler { AllowAutoRedirect = false })
+    { Timeout = TimeSpan.FromSeconds(30) };
+    private DateTimeOffset _lastWebSocketFrameUtc = DateTimeOffset.UtcNow;
     private readonly ConcurrentDictionary<string, long> _seenNonces = new();
 
     public AgentWorker(ILogger<AgentWorker> logger) => _logger = logger;
@@ -54,6 +59,18 @@ public sealed class AgentWorker : BackgroundService
                 {
                     // Remote access not configured yet; poll enrollment file.
                     await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
+                    continue;
+                }
+
+                if (!IsValidRelayUrl(config.RelayUrl))
+                {
+                    // Pairing codes, device credentials and unlock
+                    // passwords must never travel over plain HTTP
+                    // (loopback dev relays excepted).
+                    _logger.LogWarning(
+                        "Relay URL is not a valid https:// address; refusing to pair or connect. " +
+                        "Fix it in Manager > Protection > Remote Access.");
+                    await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
                     continue;
                 }
 
@@ -85,7 +102,10 @@ public sealed class AgentWorker : BackgroundService
                     ex.GetType().Name, ex.Message, backoffSeconds);
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(backoffSeconds), stoppingToken);
+                    await Task.Delay(
+                        TimeSpan.FromSeconds(backoffSeconds) +
+                        TimeSpan.FromMilliseconds(Random.Shared.Next(0, 1000)),
+                        stoppingToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -127,9 +147,16 @@ public sealed class AgentWorker : BackgroundService
             }
 
             var pair = await response.Content.ReadFromJsonAsync<PairResponse>(JsonOptions, ct);
-            if (pair == null || string.IsNullOrEmpty(pair.DeviceCredential))
+            if (pair == null || string.IsNullOrEmpty(pair.DeviceCredential) ||
+                string.IsNullOrEmpty(pair.DeviceId) ||
+                string.IsNullOrEmpty(pair.RelayPublicKeyPem) ||
+                (pair.Transport != null &&
+                 !string.Equals(pair.Transport, RelayTransports.SignalR, StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(pair.Transport, RelayTransports.WebSocket, StringComparison.OrdinalIgnoreCase)))
             {
-                _logger.LogWarning("Pairing response from relay was incomplete.");
+                // Do not consume the (now spent) code into a
+                // half-paired state; surface it instead.
+                _logger.LogWarning("Pairing response from relay was incomplete or invalid.");
                 return false;
             }
 
@@ -169,6 +196,8 @@ public sealed class AgentWorker : BackgroundService
         string credential = config.GetCredential()!;
         DateTime configStamp = AgentConfigStore.LastWriteUtc;
         var revoked = new TaskCompletionSource();
+        var closed = new TaskCompletionSource();
+        var connectedAt = DateTimeOffset.UtcNow;
 
         await using var connection = new HubConnectionBuilder()
             .WithUrl($"{relay}/hubs/device", options =>
@@ -195,11 +224,16 @@ public sealed class AgentWorker : BackgroundService
         connection.On("Revoked", () =>
         {
             _logger.LogWarning("Device was unpaired/revoked by the admin. Clearing pairing.");
-            var current = AgentConfigStore.Load();
-            current.ClearPairing();
-            AgentConfigStore.Save(current);
+            ClearPairingIfCurrent(config);
             revoked.TrySetResult();
         });
+        // Automatic reconnect eventually gives up; without this the
+        // loop below would sit on a dead connection forever.
+        connection.Closed += _ =>
+        {
+            closed.TrySetResult();
+            return Task.CompletedTask;
+        };
         connection.Reconnected += async _ =>
         {
             _logger.LogInformation("Reconnected to relay.");
@@ -207,13 +241,15 @@ public sealed class AgentWorker : BackgroundService
         };
 
         await connection.StartAsync(ct);
+        connectedAt = DateTimeOffset.UtcNow;
         _logger.LogInformation("Connected to relay at {Relay}.", relay);
         await ReportStatusAsync(connection, ct);
 
         // Periodic status + enrollment-file watch. If Manager writes a
         // new pairing code / relay URL, drop the connection and let the
         // outer loop re-pair / reconnect with the new settings.
-        while (!ct.IsCancellationRequested && !revoked.Task.IsCompleted)
+        while (!ct.IsCancellationRequested && !revoked.Task.IsCompleted &&
+               !closed.Task.IsCompleted)
         {
             await Task.Delay(TimeSpan.FromSeconds(15), ct);
             if (EnrollmentChanged(config, ref configStamp))
@@ -224,6 +260,41 @@ public sealed class AgentWorker : BackgroundService
             if (connection.State == HubConnectionState.Connected)
                 await ReportStatusAsync(connection, ct);
         }
+
+        if (closed.Task.IsCompleted && !revoked.Task.IsCompleted &&
+            DateTimeOffset.UtcNow - connectedAt < TimeSpan.FromSeconds(60))
+        {
+            // Short-lived connection: throw so the outer loop backs
+            // off instead of hammering a rejecting relay.
+            throw new IOException("Relay connection closed shortly after connecting.");
+        }
+    }
+
+    // Clear pairing only if the enrollment file still describes this
+    // device: Manager may already have written a fresh pairing code
+    // for a re-pair, which a late "revoked" must not wipe.
+    private static void ClearPairingIfCurrent(AgentConfig config)
+    {
+        var current = AgentConfigStore.Load();
+        if (!string.IsNullOrWhiteSpace(current.PairingCode) ||
+            !string.Equals(current.DeviceId, config.DeviceId, StringComparison.Ordinal))
+            return;
+        current.ClearPairing();
+        AgentConfigStore.Save(current);
+    }
+
+    internal static bool IsValidRelayUrl(string? relayUrl)
+    {
+        if (!Uri.TryCreate(relayUrl?.Trim(), UriKind.Absolute, out Uri? uri))
+            return false;
+        if (!string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment))
+            return false;
+        if (string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase) &&
+               uri.IsLoopback;
     }
 
     private async Task ReportStatusAsync(HubConnection connection, CancellationToken ct)
@@ -279,6 +350,7 @@ public sealed class AgentWorker : BackgroundService
             await socket.ConnectAsync(BuildWebSocketUri(relay), connectTimeout.Token);
         }
         var connectedAt = DateTimeOffset.UtcNow;
+        _lastWebSocketFrameUtc = connectedAt;
         _logger.LogInformation("Connected to relay at {Relay} (websocket).", relay);
 
         using var sendLock = new SemaphoreSlim(1, 1);
@@ -345,6 +417,8 @@ public sealed class AgentWorker : BackgroundService
             Path = uri.AbsolutePath.TrimEnd('/') + "/ws/device",
             Query = string.Empty,
             Fragment = string.Empty,
+            UserName = string.Empty,
+            Password = string.Empty,
         };
         if (uri.IsDefaultPort)
             builder.Port = -1; // don't carry :443/:80 into the ws URI
@@ -362,6 +436,7 @@ public sealed class AgentWorker : BackgroundService
         {
             WebSocketReceiveResult result = await socket.ReceiveAsync(
                 new ArraySegment<byte>(buffer), ct);
+            _lastWebSocketFrameUtc = DateTimeOffset.UtcNow;
             if (result.MessageType == WebSocketMessageType.Close)
                 throw new IOException("Relay closed the WebSocket connection.");
             if (result.MessageType != WebSocketMessageType.Text)
@@ -438,9 +513,7 @@ public sealed class AgentWorker : BackgroundService
             case "revoked":
                 _logger.LogWarning(
                     "Device was unpaired/revoked by the admin. Clearing pairing.");
-                var current = AgentConfigStore.Load();
-                current.ClearPairing();
-                AgentConfigStore.Save(current);
+                ClearPairingIfCurrent(config);
                 return true;
             case "pong":
                 return false; // reply to our ping; nothing to do
@@ -466,6 +539,12 @@ public sealed class AgentWorker : BackgroundService
         while (!ct.IsCancellationRequested)
         {
             await Task.Delay(TimeSpan.FromSeconds(30), ct);
+            // Half-open connection (NAT/firewall silently dropped
+            // it): pings go nowhere and no pong ever returns. Force
+            // a reconnect instead of looking "online" forever.
+            if (DateTimeOffset.UtcNow - _lastWebSocketFrameUtc >
+                TimeSpan.FromSeconds(100))
+                throw new IOException("Relay stopped answering WebSocket pings.");
             await SendWebSocketTextAsync(socket, sendLock, WebSocketPing, ct);
         }
     }
@@ -584,14 +663,21 @@ public sealed class AgentWorker : BackgroundService
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (!string.Equals(envelope.DeviceId, config.DeviceId, StringComparison.Ordinal))
             return Fail("wrong_device", "Command was addressed to another device.");
+        if (string.IsNullOrEmpty(envelope.Id) ||
+            string.IsNullOrEmpty(envelope.Nonce) || envelope.Nonce.Length < 16)
+            return Fail("bad_signature", "Command envelope is malformed.");
+        // 30 s clock-skew allowance on issue time; expiry is strict.
         if (envelope.ExpiresAtUnix < now || envelope.IssuedAtUnix > now + 30 ||
+            envelope.ExpiresAtUnix <= envelope.IssuedAtUnix ||
             envelope.ExpiresAtUnix - envelope.IssuedAtUnix > 60)
             return Fail("expired", "Command expired before it could run.");
+        // Verify before recording the nonce, so a forged envelope
+        // cannot burn a legitimate command's nonce.
+        if (!CommandSigning.Verify(config.RelayPublicKeyPem, envelope))
+            return Fail("bad_signature", "Command signature verification failed.");
         PruneNonces(now);
         if (!_seenNonces.TryAdd(envelope.Nonce, envelope.ExpiresAtUnix))
             return Fail("replay", "Command nonce was already used.");
-        if (!CommandSigning.Verify(config.RelayPublicKeyPem, envelope))
-            return Fail("bad_signature", "Command signature verification failed.");
 
         try
         {
@@ -609,7 +695,9 @@ public sealed class AgentWorker : BackgroundService
                         : Fail("service_unavailable", "Local service did not confirm the lock.");
                 }
                 case CommandTypes.Unlock:
+                case CommandTypes.Pause:
                 {
+                    bool isPause = envelope.Type == CommandTypes.Pause;
                     // Pipe protocol is line-based; a newline in the
                     // password cannot be represented (same limitation as
                     // the local prompt path).
@@ -620,7 +708,7 @@ public sealed class AgentWorker : BackgroundService
 
                     int minutes = Math.Clamp(envelope.Minutes, 1, 240);
                     string? reply = await SendPipeAsync(
-                        $"REMOTE_UNLOCK|{minutes}|{envelope.Password}");
+                        $"{(isPause ? "REMOTE_PAUSE" : "REMOTE_UNLOCK")}|{minutes}|{envelope.Password}");
                     envelope.Password = null;
 
                     if (reply == "SUCCESS")
@@ -628,7 +716,9 @@ public sealed class AgentWorker : BackgroundService
                         return new CommandResult
                         {
                             CommandId = envelope.Id, Success = true, Code = "ok",
-                            Message = $"Unlocked for {minutes} minutes.",
+                            Message = isPause
+                                ? $"Paused for {minutes} minutes."
+                                : $"Unlocked for {minutes} minutes.",
                             Status = await QueryStatusAsync(default),
                         };
                     }
@@ -730,8 +820,14 @@ public sealed class AgentWorker : BackgroundService
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         using var client = new NamedPipeClientStream(
             ".", "SecureAppLocker_CommandPipe",
-            PipeDirection.InOut, PipeOptions.Asynchronous);
+            PipeDirection.InOut, PipeOptions.Asynchronous,
+            System.Security.Principal.TokenImpersonationLevel.Impersonation);
         await client.ConnectAsync(3000, timeout.Token);
+        // The unlock password rides this pipe: never send it to a
+        // squatter on the pipe name.
+        if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+            throw new InvalidOperationException(
+                "Command pipe server is not the SecureAppLocker service.");
         using var writer = new StreamWriter(client) { AutoFlush = true };
         using var reader = new StreamReader(client);
         await writer.WriteLineAsync(request.AsMemory(), timeout.Token);

@@ -8,6 +8,10 @@ master password, and it cannot unlock a PC by itself (unlock
 passwords transit inside ECDSA-signed, 60-second command envelopes
 and are verified only by the local Windows service, with lockout).
 
+This guide covers the **self-hosted** ASP.NET relay. For the
+completely free, no-card default (Cloudflare Workers, already
+deployed for production), see [CLOUDFLARE-RELAY.md](CLOUDFLARE-RELAY.md).
+
 ## Requirements
 
 - **HTTPS is mandatory in production.** Session cookies, pairing

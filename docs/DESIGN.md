@@ -1,8 +1,20 @@
 # SecureAppLocker (own version) — Hotkey + Remote Web App Design
 
-Date: 2026-12-12
+Date: 2026-12-12 (status updated for 1.0.0, same day)
 Base: fork of osmanonurkoc/SecureAppLocker (MIT), C#/.NET 10, WinUI 3,
 NT Service (SYSTEM) + UI companion + Manager, Named Pipe IPC.
+
+> **Status:** phases 1–4 below are implemented. Local protection,
+> first-run setup and Ctrl+Alt+L are verified on the owner's Windows
+> PC; the Cloudflare relay is deployed live at
+> `applockbybiplop.biplopbipu300.workers.dev` (admin creation may
+> still be pending owner action — setup works exactly once). The
+> installer CI artifact (build #14, after the Inno preprocessor fix)
+> and the end-to-end production sequence are gated on
+> [PRODUCTION-CHECKLIST.md](PRODUCTION-CHECKLIST.md), which also holds
+> the full feature matrix. Sections below are the design record;
+> where a sketch and the implementation differ, the implementation
+> notes at the end of each phase win.
 
 ## Verdict
 Both requested features are possible without rearchitecting the app.
@@ -208,10 +220,11 @@ Phase 2 hardening before remote unlock or admin deployment:
 - UI trigger pipe: restrict/squat-proof so other users cannot spoof
   the password prompt to phish the master password.
 - Treat process identity (name/metadata/parent/PID) as spoofable;
-  document polling race; do not implement README's BSOD claim.
+  document polling race; do not implement the upstream README's
+  BSOD-on-termination claim (removed from this fork's README).
 
 
-### Phase 2 hardening — implemented (2026-12-12, pending Windows verification)
+### Phase 2 hardening — implemented (2026-12-12; first-run setup + prompt + hotkey verified on Windows, full standard-user bypass test in PRODUCTION-CHECKLIST §5)
 - Config pipe: admin-only ACL (BuiltinAdministrators + SYSTEM, Network
   denied) AND service-side impersonation check
   (`RunAsClient` + `WindowsPrincipal.IsInRole(Administrator)`, client
@@ -245,7 +258,7 @@ Phase 2 hardening before remote unlock or admin deployment:
   Process-identity spoofing and the polling race also remain as
   documented upstream limitations.
 
-### Phase 3 remote — implemented (2026-12-12, pending Windows/CI verification)
+### Phase 3 remote — implemented (2026-12-12; CI green, relay logic tests pass, end-to-end Windows sequence in PRODUCTION-CHECKLIST §4)
 Vertical slice built: `SecureAppLocker.Protocol` (net10.0 DTOs,
 PBKDF2, ECDSA command signing), `SecureAppLocker.Relay` (ASP.NET Core
 net10.0, Linux/Docker; cookie-session auth, admin/user management with
@@ -260,7 +273,14 @@ pinned relay signing key, reconnect/backoff, status reporting), PWA
 in Relay/wwwroot (vanilla, ~34 KB shell, installable, offline shell
 cache; API never cached), service commands REMOTE_LOCK_NOW /
 REMOTE_UNLOCK|minutes|password (timed REMOTE_GLOBAL_UNLOCK honored
-regardless of UnlockMode; wiped by lock/hotkey/session-lock), relay
+regardless of UnlockMode; wiped by lock/hotkey/session-lock) and
+REMOTE_PAUSE|minutes|password (session-0 only, same password gate +
+lockout as remote unlock, requires canUnlock; persists
+PausedUntilUtc, clears unlock caches, auto-rearms at expiry;
+`POST /api/devices/{id}/pause` on both relays, audit `remote_pause`),
+self-service relay password change (`POST /api/me/password` on both
+relays: current-password verify, other sessions invalidated, audit
+`password_changed`), relay
 Dockerfile + docker-compose + docs/RELAY-DEPLOY.md.
 
 Decisions/deviations from the sketch above:
@@ -277,7 +297,7 @@ Decisions/deviations from the sketch above:
   HttpOnly SameSite=Strict session cookie for now.
 
 
-### Cloudflare free relay — implemented (2026-12-12, pending account/deploy verification)
+### Cloudflare free relay — implemented and deployed (2026-12-12, `applockbybiplop.biplopbipu300.workers.dev`, healthz OK)
 Second relay implementation for the user's completely-free/no-card
 hosting requirement: `cloudflare/relay-worker` (plain JS, zero
 dependencies; one Durable Object with SQLite storage owning users/
@@ -296,10 +316,11 @@ windows in DO memory, data backup = Cloudflare account security
 (no DO SQLite export on free plan; loss means re-pairing). Quota
 estimate <500 billed requests/device/day vs 100k free. Full
 details + deploy/test steps: docs/CLOUDFLARE-RELAY.md. Logic-tested
-locally with a mock DO + node:sqlite harness; not yet deployed
-(no Cloudflare account yet) or Windows-verified.
+locally with a mock DO + node:sqlite harness and deployed live
+(Git integration auto-deploys from main); Windows end-to-end pairing
+is PRODUCTION-CHECKLIST §4.
 
-### Phase 4 installer — implemented (2026-12-12, pending ISCC/CI + VM verification)
+### Phase 4 installer — implemented (2026-12-12; CI builds #9–#13 failed on an Inno preprocessor line, fixed; build #14 artifact + clean-VM test in PRODUCTION-CHECKLIST §1–§2)
 Inno Setup 6 script `installer/SecureAppLocker.iss` + `docs/INSTALLER.md`:
 installs Service/Manager/UI/RemoteAgent to fixed
 `{autopf}\SecureAppLocker` subfolders (x64, admin, no directory page —
@@ -322,6 +343,6 @@ uninstall requires admin, service-verified check is future work.
 Unsigned installer -> SmartScreen warning until code signing.
 Self-contained publish (~248 MB installed) kept deliberately;
 framework-dependent/single-file/trimming trade-offs in INSTALLER.md
-(trimming rejected for WinUI). CI needs an ISCC step (choco install
-innosetup if missing — not guaranteed preinstalled on windows-latest);
-exact YAML in docs/INSTALLER.md.
+(trimming rejected for WinUI). CI ISCC step (choco install innosetup
+if missing — not guaranteed preinstalled on windows-latest) was added
+via the GitHub web UI; reference YAML in docs/INSTALLER.md.

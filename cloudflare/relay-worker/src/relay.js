@@ -34,10 +34,14 @@ const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Resource-Policy": "same-origin",
   "Content-Security-Policy":
     "default-src 'self'; script-src 'self'; style-src 'self'; " +
     "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; " +
-    "base-uri 'self'; form-action 'self'",
+    "base-uri 'self'; form-action 'self'; object-src 'none'; " +
+    "manifest-src 'self'; worker-src 'self'",
 };
 
 function json(data, status = 200, extraHeaders = {}) {
@@ -45,14 +49,72 @@ function json(data, status = 200, extraHeaders = {}) {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
+      // API payloads (sessions, devices, audit, pairing codes)
+      // must never sit in a browser/proxy cache.
+      "Cache-Control": "no-store",
       ...SECURITY_HEADERS,
       ...extraHeaders,
     },
   });
 }
 
-function error(status, message) {
-  return json({ error: message }, status);
+function error(status, message, extraHeaders = {}) {
+  return json({ error: message }, status, extraHeaders);
+}
+
+function tooManyRequests(message, retryAfterSeconds) {
+  return error(429, message, { "Retry-After": String(retryAfterSeconds) });
+}
+
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Strip control/bidi-override chars and cap length for stored text. */
+function cleanText(value, maxLength) {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "")
+    .trim().slice(0, maxLength);
+}
+
+/**
+ * Permission invariant: lock/unlock without view is meaningless
+ * (the device would be invisible yet lockable via lock-all), so
+ * granting either implies view. Applied on every write, and
+ * permissions() enforces it for rows written before this rule.
+ */
+function normalizePermissions(body) {
+  const canLock = body?.canLock === true;
+  const canUnlock = body?.canUnlock === true;
+  return { canView: body?.canView === true || canLock || canUnlock, canLock, canUnlock };
+}
+
+function validPermissionFields(body) {
+  return ["canView", "canLock", "canUnlock"].every(
+    (k) => body[k] === undefined || typeof body[k] === "boolean");
+}
+
+function validIsoOrNull(value) {
+  if (typeof value !== "string" || value.length > 40) return null;
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+/**
+ * A device is only semi-trusted: keep exactly the known status
+ * fields with known types, whatever the agent (or a compromised
+ * PC) sends. Prevents stored junk bloating SQLite / breaking PWA.
+ */
+function sanitizeStatus(status) {
+  if (!isRecord(status)) return null;
+  return {
+    protectionActive: status.protectionActive === true,
+    locked: status.locked === true,
+    pausedUntilUtc: validIsoOrNull(status.pausedUntilUtc),
+    unlockedUntilUtc: validIsoOrNull(status.unlockedUntilUtc),
+    usbUnlocked: status.usbUnlocked === true,
+  };
 }
 
 function nowIso() {
@@ -76,9 +138,10 @@ export class RelayDO {
     // In-memory only; rebuilt after hibernation/eviction. Losing
     // them is harmless (rate windows reset, pending commands time
     // out, status throttle writes once more).
-    this.pending = new Map();       // commandId -> {resolve, timer}
+    this.pending = new Map();       // commandId -> {resolve, timer, deviceId, socket}
     this.rateHits = new Map();      // key -> [epochMs]
     this.statusWrites = new Map();  // deviceId -> {at, json}
+    this.onlineAudits = new Map();  // deviceId -> epochMs of last device_online audit
     this.signingKey = null;         // {key: CryptoKey, publicKeyPem}
     this.dummyHash = null;
 
@@ -148,8 +211,10 @@ export class RelayDO {
     this.sql.exec(
       `INSERT INTO audit (at, actor, action, device_id, device_name, result, detail)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      nowIso(), actor, action, device?.id ?? null, device?.name ?? null,
-      result, detail);
+      nowIso(), cleanText(String(actor ?? "?"), 64) || "?", action,
+      device?.id ?? null,
+      device?.name ? cleanText(device.name, 64) : null,
+      result, detail ? cleanText(String(detail), 128) : null);
     // Cap + prune expired rows. Deletes that match nothing write
     // no rows, so this is quota-cheap.
     this.sql.exec(
@@ -158,53 +223,139 @@ export class RelayDO {
     const now = Date.now();
     this.sql.exec("DELETE FROM sessions WHERE expires_at <= ?", now);
     this.sql.exec(
-      "DELETE FROM pairing_codes WHERE expires_at <= ? OR redeemed_at IS NOT NULL",
-      now - 3_600_000);
+      `DELETE FROM pairing_codes
+       WHERE expires_at <= ? OR (redeemed_at IS NOT NULL AND redeemed_at <= ?)`,
+      now - 3_600_000, now - 3_600_000);
   }
 
-  rateLimit(key, maxAttempts, windowMs) {
+  rateHitsFor(key, windowMs) {
     const now = Date.now();
     const hits = (this.rateHits.get(key) ?? [])
       .filter((t) => t > now - windowMs);
-    if (hits.length >= maxAttempts) {
-      this.rateHits.set(key, hits);
-      return false;
+    if (hits.length) this.rateHits.set(key, hits);
+    else this.rateHits.delete(key);
+    return hits;
+  }
+
+  /** Peek without recording (for failure-only limits like login). */
+  rateOk(key, maxAttempts, windowMs) {
+    return this.rateHitsFor(key, windowMs).length < maxAttempts;
+  }
+
+  rateRecord(key, windowMs) {
+    // Keys are partly attacker-controlled (username/IP): sweep
+    // expired buckets so the map cannot grow without bound.
+    if (this.rateHits.size > 2000) {
+      const cutoff = Date.now() - windowMs;
+      for (const [k, hits] of this.rateHits) {
+        const live = hits.filter((t) => t > cutoff);
+        if (live.length) this.rateHits.set(k, live);
+        else this.rateHits.delete(k);
+      }
     }
-    hits.push(now);
+    const hits = this.rateHitsFor(key, windowMs);
+    hits.push(Date.now());
     this.rateHits.set(key, hits);
+  }
+
+  rateLimit(key, maxAttempts, windowMs) {
+    if (!this.rateOk(key, maxAttempts, windowMs)) return false;
+    this.rateRecord(key, windowMs);
     return true;
   }
 
+  rateClear(key) {
+    this.rateHits.delete(key);
+  }
+
+  retryAfterSeconds(key, windowMs) {
+    const hits = this.rateHitsFor(key, windowMs);
+    if (!hits.length) return 1;
+    return Math.max(1, Math.ceil((hits[0] + windowMs - Date.now()) / 1000));
+  }
+
   clientIp(request) {
-    return request.headers.get("cf-connecting-ip") ??
-      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
-      "unknown";
+    // cf-connecting-ip is set (and overwritten) by Cloudflare.
+    // X-Forwarded-For is client-spoofable here, so it is ignored;
+    // local dev without the header shares one bucket.
+    const ip = request.headers.get("cf-connecting-ip")?.trim();
+    return ip && ip.length <= 64 ? ip : "unknown";
+  }
+
+  originOk(request) {
+    const origin = request.headers.get("origin");
+    if (!origin) return true; // native clients send no Origin
+    try {
+      return new URL(origin).host === new URL(request.url).host;
+    } catch {
+      return false;
+    }
   }
 
   csrfOk(request) {
-    return request.headers.get("x-requested-with") === "XMLHttpRequest";
+    // SameSite=Strict cookie + custom header (forces CORS preflight
+    // cross-origin) + Origin check when the browser sends one.
+    return request.headers.get("x-requested-with") === "XMLHttpRequest" &&
+      this.originOk(request);
   }
 
   async readJson(request) {
+    // Stream with a hard byte cap: request.text() would buffer an
+    // unbounded body before any length check could run.
+    const MAX = 64 * 1024;
+    const declared = Number(request.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > MAX) return null;
     try {
-      const text = await request.text();
-      if (text.length > 64 * 1024) return null;
+      if (!request.body) return {};
+      const reader = request.body.getReader();
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+      const bytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const text = new TextDecoder().decode(bytes);
       return text ? JSON.parse(text) : {};
     } catch {
       return null;
     }
   }
 
-  async currentUser(request) {
+  sessionToken(request) {
     const cookie = request.headers.get("cookie") ?? "";
     const match = cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
     if (!match) return null;
-    const tokenHash = await sha256Hex(decodeURIComponent(match[1]));
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return null; // malformed %-encoding must 401, not 500
+    }
+  }
+
+  async currentUser(request) {
+    const token = this.sessionToken(request);
+    if (!token || token.length > 128) return null;
+    const tokenHash = await sha256Hex(token);
     const row = this.one(
       `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
       tokenHash, Date.now());
-    return row ? this.userFromRow(row) : null;
+    if (!row) return null;
+    const user = this.userFromRow(row);
+    user.sessionTokenHash = tokenHash; // internal; never in userDto
+    return user;
   }
 
   userFromRow(row) {
@@ -239,9 +390,11 @@ export class RelayDO {
     const a = this.one(
       "SELECT * FROM assignments WHERE device_id = ? AND user_id = ?",
       deviceId, user.id);
-    if (!a) return { canView: false, canLock: false, canUnlock: false };
+    if (!a || a.can_view !== 1) {
+      return { canView: false, canLock: false, canUnlock: false };
+    }
     return {
-      canView: a.can_view === 1, canLock: a.can_lock === 1,
+      canView: true, canLock: a.can_lock === 1,
       canUnlock: a.can_unlock === 1,
     };
   }
@@ -252,11 +405,19 @@ export class RelayDO {
 
   deviceDto(user, row) {
     const assignment = this.one(
-      `SELECT a.user_id, u.username FROM assignments a
+      `SELECT a.user_id, a.can_view, a.can_lock, a.can_unlock, u.username
+       FROM assignments a
        LEFT JOIN users u ON u.id = a.user_id WHERE a.device_id = ?`, row.id);
     let status = null;
-    try { status = row.last_status ? JSON.parse(row.last_status) : null; }
-    catch { status = null; }
+    try {
+      const parsed = row.last_status ? JSON.parse(row.last_status) : null;
+      const clean = sanitizeStatus(parsed);
+      // Sanitize on read too, so rows stored before sanitizeStatus
+      // existed cannot hand junk to the PWA.
+      status = clean
+        ? { ...clean, reportedAtUtc: validIsoOrNull(parsed.reportedAtUtc) }
+        : null;
+    } catch { status = null; }
     return {
       id: row.id,
       name: row.name,
@@ -264,16 +425,70 @@ export class RelayDO {
       lastSeenUtc: row.last_seen,
       pairedAtUtc: row.paired_at,
       agentVersion: row.agent_version,
-      ownerUserId: assignment?.user_id ?? null,
+      ownerUserId: assignment?.username ? assignment.user_id : null,
       ownerUsername: assignment?.username ?? null,
       status,
       permissions: this.permissions(user, row.id),
+      // The assignment's own permissions. Distinct from
+      // `permissions` for admins (who always have all three);
+      // the PWA Manage form must edit these, not the admin's.
+      assignmentPermissions: assignment ? {
+        canView: assignment.can_view === 1,
+        canLock: assignment.can_lock === 1,
+        canUnlock: assignment.can_unlock === 1,
+      } : null,
     };
   }
 
-  broadcastDevicesChanged() {
+  closeEventSockets(match) {
     for (const ws of this.ctx.getWebSockets("events")) {
+      let attachment = {};
+      try { attachment = ws.deserializeAttachment() ?? {}; } catch { /* gone */ }
+      if (match(attachment)) {
+        try { ws.close(4001, "session ended"); } catch { /* gone */ }
+      }
+    }
+  }
+
+  broadcastDevicesChanged() {
+    // Re-validate each event socket's session: logout, disable,
+    // delete and password reset must stop live updates at once,
+    // not whenever the socket happens to drop.
+    const valid = new Map();
+    for (const ws of this.ctx.getWebSockets("events")) {
+      let attachment = {};
+      try { attachment = ws.deserializeAttachment() ?? {}; } catch { /* gone */ }
+      const hash = attachment.sessionTokenHash;
+      if (!hash) {
+        try { ws.close(4001, "session ended"); } catch { /* gone */ }
+        continue;
+      }
+      if (!valid.has(hash)) {
+        valid.set(hash, this.one(
+          `SELECT s.token_hash FROM sessions s JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`,
+          hash, Date.now()) !== null);
+      }
+      if (!valid.get(hash)) {
+        try { ws.close(4001, "session ended"); } catch { /* gone */ }
+        continue;
+      }
       try { ws.send(JSON.stringify({ type: "devices" })); } catch { /* gone */ }
+    }
+  }
+
+  /** Resolve pending commands fast when their device goes away. */
+  failPending(deviceId, socket = null) {
+    for (const [commandId, pending] of this.pending) {
+      if (pending.deviceId !== deviceId) continue;
+      if (socket && pending.socket !== socket) continue;
+      clearTimeout(pending.timer);
+      this.pending.delete(commandId);
+      pending.resolve({
+        commandId, success: false, code: "offline",
+        message: "Device disconnected before responding.",
+        lockoutSeconds: null, status: null,
+      });
     }
   }
 
@@ -305,7 +520,7 @@ export class RelayDO {
     const path = url.pathname;
     const method = request.method;
     try {
-      if (path === "/healthz" && method === "GET") {
+      if (path === "/healthz" && (method === "GET" || method === "HEAD")) {
         return json({ status: "ok", needsSetup: this.userCount() === 0 });
       }
       if (path === "/ws/device") return this.handleDeviceSocket(request);
@@ -318,7 +533,11 @@ export class RelayDO {
         return error(404, "Not found.");
       }
       if (path === "/api/setup/status" && method === "GET") {
-        return json({ needsSetup: this.userCount() === 0 });
+        return json({
+          needsSetup: this.userCount() === 0,
+          setupTokenRequired: typeof this.env?.SETUP_TOKEN === "string" &&
+            this.env.SETUP_TOKEN.length > 0,
+        });
       }
       if (path === "/api/setup" && method === "POST") {
         return this.handleSetup(request);
@@ -332,6 +551,9 @@ export class RelayDO {
       if (path === "/api/auth/me" && method === "GET") {
         const user = await this.currentUser(request);
         return user ? json(this.userDto(user)) : error(401, "Not signed in.");
+      }
+      if (path === "/api/me/password" && method === "POST") {
+        return this.handleChangePassword(request);
       }
       if (path === "/api/devices" && method === "GET") {
         return this.handleListDevices(request);
@@ -351,6 +573,10 @@ export class RelayDO {
         if (rest === "/unlock" && method === "POST") {
           const body = await this.readJson(request);
           return this.handleDeviceCommand(request, id, "unlock", body);
+        }
+        if (rest === "/pause" && method === "POST") {
+          const body = await this.readJson(request);
+          return this.handleDeviceCommand(request, id, "pause", body);
         }
         if (rest === "/assignment" && method === "PUT") {
           return this.handleAssignment(request, id);
@@ -397,7 +623,27 @@ export class RelayDO {
 
   async handleSetup(request) {
     if (!this.csrfOk(request)) return error(400, "Missing request header.");
+    const setupKey = `setup:${this.clientIp(request)}`;
+    if (!this.rateLimit(setupKey, 20, 5 * 60_000)) {
+      return tooManyRequests(
+        "Too many setup attempts. Try again in a few minutes.",
+        this.retryAfterSeconds(setupKey, 5 * 60_000));
+    }
     const body = await this.readJson(request);
+    if (!isRecord(body)) return error(400, "Invalid request body.");
+    // Optional hardening for the first-run window: if the operator
+    // set a SETUP_TOKEN secret (wrangler secret put SETUP_TOKEN)
+    // before first run, claiming admin also requires that token,
+    // so merely finding the URL first is not enough.
+    const requiredToken = this.env?.SETUP_TOKEN;
+    if (typeof requiredToken === "string" && requiredToken.length > 0) {
+      const given = typeof body.setupToken === "string" ? body.setupToken : "";
+      const [givenHash, requiredHash] = await Promise.all([
+        sha256Hex(given), sha256Hex(requiredToken)]);
+      if (!timingSafeEqual(givenHash, requiredHash)) {
+        return error(401, "Invalid setup token.");
+      }
+    }
     if (!validUsername(body?.username)) {
       return error(400, "Username must be 3-32 characters (letters, digits, _ . -).");
     }
@@ -427,11 +673,21 @@ export class RelayDO {
   async handleLogin(request) {
     if (!this.csrfOk(request)) return error(400, "Missing request header.");
     const body = await this.readJson(request);
-    const username = typeof body?.username === "string" ? body.username : "";
-    if (!this.rateLimit(
-        `login:${this.clientIp(request)}:${username.toLowerCase()}`,
-        10, 5 * 60_000)) {
-      return error(429, "Too many login attempts. Try again in a few minutes.");
+    if (!isRecord(body)) return error(400, "Invalid request body.");
+    const username = typeof body.username === "string"
+      ? body.username.slice(0, 64) : "";
+    // Failure-only limits: successful sign-ins (family NAT, several
+    // devices) never lock anyone out; guessing does. The per-IP cap
+    // also slows password spraying across usernames.
+    const ip = this.clientIp(request);
+    const userKey = `login:${ip}:${username.toLowerCase()}`;
+    const ipKey = `login-ip:${ip}`;
+    if (!this.rateOk(userKey, 10, 5 * 60_000) ||
+        !this.rateOk(ipKey, 30, 5 * 60_000)) {
+      return tooManyRequests(
+        "Too many login attempts. Try again in a few minutes.",
+        Math.max(this.retryAfterSeconds(userKey, 5 * 60_000),
+          this.retryAfterSeconds(ipKey, 5 * 60_000)));
     }
     const row = this.one(
       "SELECT * FROM users WHERE username_lower = ?", username.toLowerCase());
@@ -441,12 +697,17 @@ export class RelayDO {
     if (!this.dummyHash) {
       this.dummyHash = await hashPassword("timing-equalizer-not-a-real-password");
     }
+    const password = typeof body.password === "string" &&
+        body.password.length <= 256 ? body.password : "";
     const passwordOk = await verifyPassword(
-      body?.password, user?.passwordHash ?? this.dummyHash);
+      password, user?.passwordHash ?? this.dummyHash);
     if (!user || !passwordOk || user.disabled) {
+      this.rateRecord(userKey, 5 * 60_000);
+      this.rateRecord(ipKey, 5 * 60_000);
       this.audit(username || "?", "login", "failed");
       return error(401, "Invalid username or password.");
     }
+    this.rateClear(userKey);
     this.audit(user.username, "login", "ok");
     const cookie = await this.startSession(user);
     return json(this.userDto(user), 200, { "Set-Cookie": cookie });
@@ -454,15 +715,60 @@ export class RelayDO {
 
   async handleLogout(request) {
     if (!this.csrfOk(request)) return error(400, "Missing request header.");
-    const cookie = request.headers.get("cookie") ?? "";
-    const match = cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
-    if (match) {
-      const tokenHash = await sha256Hex(decodeURIComponent(match[1]));
+    const user = await this.currentUser(request);
+    const token = this.sessionToken(request);
+    if (token && token.length <= 128) {
+      const tokenHash = await sha256Hex(token);
       this.sql.exec("DELETE FROM sessions WHERE token_hash = ?", tokenHash);
+      this.closeEventSockets((a) => a.sessionTokenHash === tokenHash);
     }
+    if (user) this.audit(user.username, "logout", "ok");
     return json({ ok: true }, 200, {
       "Set-Cookie": `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age=0`,
     });
+  }
+
+  /**
+   * Self-service relay-account password change. Verifies the
+   * current password (failure-only rate limit + audit, like
+   * login), then invalidates every OTHER session; the session
+   * making the change stays signed in.
+   */
+  async handleChangePassword(request) {
+    if (!this.csrfOk(request)) return error(400, "Missing request header.");
+    const user = await this.currentUser(request);
+    if (!user) return error(401, "Not signed in.");
+    const body = await this.readJson(request);
+    if (!isRecord(body)) return error(400, "Invalid request body.");
+    if (!validPassword(body.newPassword)) {
+      return error(400, "Password must be at least 10 characters.");
+    }
+    const changeKey = `password-change:${user.id}`;
+    if (!this.rateOk(changeKey, 10, 5 * 60_000)) {
+      return tooManyRequests(
+        "Too many password attempts. Try again in a few minutes.",
+        this.retryAfterSeconds(changeKey, 5 * 60_000));
+    }
+    const currentPassword = typeof body.currentPassword === "string" &&
+        body.currentPassword.length <= 256 ? body.currentPassword : "";
+    const currentOk = await verifyPassword(currentPassword, user.passwordHash);
+    if (!currentOk) {
+      this.rateRecord(changeKey, 5 * 60_000);
+      this.audit(user.username, "password_changed", "failed");
+      return error(401, "Current password is incorrect.");
+    }
+    const newHash = await hashPassword(body.newPassword);
+    // Update + session pruning synchronously after hashing.
+    this.sql.exec(
+      "UPDATE users SET password_hash = ? WHERE id = ?", newHash, user.id);
+    this.sql.exec(
+      "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+      user.id, user.sessionTokenHash);
+    this.closeEventSockets((a) =>
+      a.userId === user.id && a.sessionTokenHash !== user.sessionTokenHash);
+    this.rateClear(changeKey);
+    this.audit(user.username, "password_changed", "ok");
+    return json({ ok: true });
   }
 
   // ----------------------------- devices ----------------------------
@@ -479,7 +785,11 @@ export class RelayDO {
 
   async dispatch(actor, device, type, minutes, password) {
     const action = type === "lock" ? "remote_lock"
-      : type === "unlock" ? "remote_unlock" : "remote_status";
+      : type === "unlock" ? "remote_unlock"
+      : type === "pause" ? "remote_pause" : "remote_status";
+    // Unlock and pause both carry password + minutes in the
+    // signed envelope; the relay never stores/logs the password.
+    const carriesPassword = type === "unlock" || type === "pause";
     const socket = this.deviceSocket(device.id);
     if (!socket) {
       // Fail fast; never queue (especially unlocks) for offline PCs.
@@ -492,8 +802,8 @@ export class RelayDO {
       id: newId(),
       deviceId: device.id,
       type,
-      minutes: type === "unlock" ? Math.min(240, Math.max(1, minutes | 0)) : 0,
-      password: type === "unlock" ? password : null,
+      minutes: carriesPassword ? Math.min(240, Math.max(1, minutes | 0)) : 0,
+      password: carriesPassword ? password : null,
       issuedAtUnix: now,
       expiresAtUnix: now + 60,
       nonce: newToken(16),
@@ -509,7 +819,7 @@ export class RelayDO {
                   message: "Device did not respond in time.",
                   lockoutSeconds: null, status: null });
       }, COMMAND_TIMEOUT_MS);
-      this.pending.set(envelope.id, { resolve, timer });
+      this.pending.set(envelope.id, { resolve, timer, deviceId: device.id, socket });
       try {
         socket.send(JSON.stringify({ type: "command", envelope }));
       } catch {
@@ -526,12 +836,12 @@ export class RelayDO {
       this.storeStatus(device.id, result.status, true);
     }
     this.audit(actor.username, action, result.code, device,
-      type === "unlock" ? `minutes=${envelope.minutes}` : null);
+      carriesPassword ? `minutes=${envelope.minutes}` : null);
     this.broadcastDevicesChanged();
     return result;
   }
 
-  async handleDeviceCommand(request, id, type, unlockBody) {
+  async handleDeviceCommand(request, id, type, body) {
     if (!this.csrfOk(request)) return error(400, "Missing request header.");
     const user = await this.currentUser(request);
     if (!user) return error(401, "Not signed in.");
@@ -541,22 +851,45 @@ export class RelayDO {
       : { canView: false, canLock: false, canUnlock: false };
     if (!row || !perms.canView) return error(404, "Device not found.");
     if (type === "lock" && !perms.canLock) {
+      this.audit(user.username, "remote_lock", "denied", { id: row.id, name: row.name });
       return error(403, "You do not have lock permission for this device.");
     }
-    if (type === "unlock" && !perms.canUnlock) {
+    // Pause requires the unlock permission: it suspends
+    // protection just like an unlock window does.
+    if ((type === "unlock" || type === "pause") && !perms.canUnlock) {
+      this.audit(user.username,
+        type === "pause" ? "remote_pause" : "remote_unlock",
+        "denied", { id: row.id, name: row.name });
       return error(403, "You do not have unlock permission for this device.");
     }
-    if (type === "unlock" &&
-        (typeof unlockBody?.password !== "string" ||
-         unlockBody.password.length === 0 ||
-         unlockBody.password.length > 256)) {
-      return error(400, "Unlock requires the device master password.");
+    if (type === "unlock" || type === "pause") {
+      const label = type === "pause" ? "Pause" : "Unlock";
+      if (!isRecord(body) ||
+          typeof body.password !== "string" ||
+          body.password.length === 0 ||
+          body.password.length > 256) {
+        return error(400, `${label} requires the device master password.`);
+      }
+      if (body.minutes !== undefined &&
+          (!Number.isInteger(body.minutes) ||
+           body.minutes < 1 || body.minutes > 240)) {
+        return error(400, `${label} duration must be 1-240 minutes.`);
+      }
+    }
+    // Bound command spam (incl. unlock password guessing through a
+    // stolen session; the PC's own lockout is the second layer).
+    const cmdKey = `cmd:${user.id}:${id}:${type}`;
+    const [maxCmd, cmdWindow] =
+      (type === "unlock" || type === "pause") ? [10, 5 * 60_000] : [60, 60_000];
+    if (!this.rateLimit(cmdKey, maxCmd, cmdWindow)) {
+      return tooManyRequests("Too many commands. Wait a moment and retry.",
+        this.retryAfterSeconds(cmdKey, cmdWindow));
     }
     const device = { id: row.id, name: row.name };
     const result = await this.dispatch(
       user, device, type,
-      typeof unlockBody?.minutes === "number" ? unlockBody.minutes : 5,
-      unlockBody?.password ?? null);
+      typeof body?.minutes === "number" ? body.minutes : 5,
+      body?.password ?? null);
     return json(result);
   }
 
@@ -566,12 +899,12 @@ export class RelayDO {
     if (!user) return error(401, "Not signed in.");
     const rows = this.all("SELECT * FROM devices WHERE revoked = 0")
       .filter((row) => this.permissions(user, row.id).canLock);
-    const results = [];
-    for (const row of rows) {
-      const result = await this.dispatch(
-        user, { id: row.id, name: row.name }, "lock", 0, null);
-      results.push({ deviceId: row.id, name: row.name, result });
-    }
+    // Parallel: sequential dispatch would take 20 s x N devices
+    // when several PCs are unresponsive.
+    const results = await Promise.all(rows.map(async (row) => ({
+      deviceId: row.id, name: row.name,
+      result: await this.dispatch(user, { id: row.id, name: row.name }, "lock", 0, null),
+    })));
     return json(results);
   }
 
@@ -581,20 +914,30 @@ export class RelayDO {
     if (!user) return error(401, "Not signed in.");
     if (!user.isAdmin) return error(403, "Admin only.");
     const body = await this.readJson(request);
+    // A malformed body must never silently unassign the device.
+    if (!isRecord(body) || !validPermissionFields(body) ||
+        (body.userId !== undefined && body.userId !== null &&
+         typeof body.userId !== "string")) {
+      return error(400, "Invalid assignment.");
+    }
     const row = this.one(
       "SELECT * FROM devices WHERE id = ? AND revoked = 0", id);
     if (!row) return error(404, "Device not found.");
-    if (body?.userId &&
-        !this.one("SELECT id FROM users WHERE id = ?", body.userId)) {
-      return error(404, "User not found.");
+    if (body.userId) {
+      const owner = this.one("SELECT id, disabled FROM users WHERE id = ?", body.userId);
+      if (!owner) return error(404, "User not found.");
+      if (owner.disabled === 1) {
+        return error(400, "Cannot assign a device to a disabled user.");
+      }
     }
+    const perms = normalizePermissions(body);
     this.sql.exec("DELETE FROM assignments WHERE device_id = ?", id);
-    if (body?.userId) {
+    if (body.userId) {
       this.sql.exec(
         `INSERT INTO assignments (device_id, user_id, can_view, can_lock, can_unlock)
          VALUES (?, ?, ?, ?, ?)`,
-        id, body.userId, body.canView ? 1 : 0,
-        body.canLock ? 1 : 0, body.canUnlock ? 1 : 0);
+        id, body.userId, perms.canView ? 1 : 0,
+        perms.canLock ? 1 : 0, perms.canUnlock ? 1 : 0);
     }
     this.audit(user.username, "device_assignment", "ok",
       { id: row.id, name: row.name });
@@ -613,6 +956,7 @@ export class RelayDO {
     this.sql.exec(
       "UPDATE devices SET revoked = 1, credential_hash = '' WHERE id = ?", id);
     this.sql.exec("DELETE FROM assignments WHERE device_id = ?", id);
+    this.failPending(id);
     for (const ws of this.ctx.getWebSockets(`device:${id}`)) {
       try {
         ws.send(JSON.stringify({ type: "revoked" }));
@@ -633,10 +977,23 @@ export class RelayDO {
     if (!user) return error(401, "Not signed in.");
     if (!user.isAdmin) return error(403, "Admin only.");
     const body = await this.readJson(request);
-    const ownerId = body?.ownerUserId || user.id;
-    if (!this.one("SELECT id FROM users WHERE id = ?", ownerId)) {
-      return error(404, "Owner user not found.");
+    if (!isRecord(body) || !validPermissionFields(body) ||
+        (body.ownerUserId !== undefined && body.ownerUserId !== null &&
+         typeof body.ownerUserId !== "string")) {
+      return error(400, "Invalid pairing request.");
     }
+    const codeKey = `pairing-code:${user.id}`;
+    if (!this.rateLimit(codeKey, 20, 10 * 60_000)) {
+      return tooManyRequests("Too many pairing codes. Wait a few minutes.",
+        this.retryAfterSeconds(codeKey, 10 * 60_000));
+    }
+    const ownerId = body.ownerUserId || user.id;
+    const owner = this.one("SELECT id, disabled FROM users WHERE id = ?", ownerId);
+    if (!owner) return error(404, "Owner user not found.");
+    if (owner.disabled === 1) {
+      return error(400, "Cannot pair a device for a disabled user.");
+    }
+    const perms = normalizePermissions(body);
     const code = newPairingCode();
     const codeHash = await sha256Hex(normalizePairingCode(code));
     const expiresAt = Date.now() + PAIRING_CODE_MINUTES * 60_000;
@@ -645,8 +1002,8 @@ export class RelayDO {
          (code_hash, created_by, owner_user_id, can_view, can_lock, can_unlock, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
       codeHash, user.id, ownerId,
-      body?.canView ? 1 : 0, body?.canLock ? 1 : 0,
-      body?.canUnlock ? 1 : 0, expiresAt);
+      perms.canView ? 1 : 0, perms.canLock ? 1 : 0,
+      perms.canUnlock ? 1 : 0, expiresAt);
     this.audit(user.username, "pairing_code_created", "ok");
     // Raw code is returned exactly once; only its hash is stored.
     return json({ code, expiresAtUtc: new Date(expiresAt).toISOString() });
@@ -654,14 +1011,21 @@ export class RelayDO {
 
   async handlePair(request) {
     // No cookie auth: the one-time code is the credential.
-    if (!this.rateLimit(`pair:${this.clientIp(request)}`, 10, 5 * 60_000)) {
-      return error(429, "Too many pairing attempts. Try again in a few minutes.");
+    if (!this.originOk(request)) return error(400, "Invalid origin.");
+    const pairKey = `pair:${this.clientIp(request)}`;
+    if (!this.rateOk(pairKey, 10, 5 * 60_000)) {
+      return tooManyRequests(
+        "Too many pairing attempts. Try again in a few minutes.",
+        this.retryAfterSeconds(pairKey, 5 * 60_000));
     }
     const body = await this.readJson(request);
-    const codeHash = await sha256Hex(normalizePairingCode(body?.code));
-    const deviceName = (typeof body?.deviceName === "string" &&
-        body.deviceName.trim())
-      ? body.deviceName.trim().slice(0, 64) : "Windows PC";
+    if (!isRecord(body) || typeof body.code !== "string") {
+      this.rateRecord(pairKey, 5 * 60_000);
+      return error(401, "Pairing code is invalid or expired.");
+    }
+    const codeHash = await sha256Hex(normalizePairingCode(body.code));
+    const deviceName = cleanText(body.deviceName, 64) || "Windows PC";
+    const agentVersion = cleanText(body.agentVersion, 32) || null;
     const credential = newToken();
     const credentialHash = await sha256Hex(credential);
     const { publicKeyPem } = await this.ensureSigningKey();
@@ -672,8 +1036,20 @@ export class RelayDO {
       `SELECT * FROM pairing_codes WHERE code_hash = ?
        AND redeemed_at IS NULL AND expires_at > ?`, codeHash, Date.now());
     if (!pairing) {
+      this.rateRecord(pairKey, 5 * 60_000);
       this.audit("device:pairing", "device_paired", "failed", null,
         "invalid or expired code");
+      return error(401, "Pairing code is invalid or expired.");
+    }
+    const owner = this.one(
+      "SELECT id, disabled FROM users WHERE id = ?", pairing.owner_user_id);
+    if (!owner || owner.disabled === 1) {
+      // Owner deleted/disabled after the code was issued: burn the
+      // code rather than create a device assigned to a ghost.
+      this.sql.exec("DELETE FROM pairing_codes WHERE code_hash = ?", codeHash);
+      this.rateRecord(pairKey, 5 * 60_000);
+      this.audit("device:pairing", "device_paired", "failed", null,
+        "pairing owner unavailable");
       return error(401, "Pairing code is invalid or expired.");
     }
     this.sql.exec(
@@ -684,14 +1060,15 @@ export class RelayDO {
       `INSERT INTO devices
          (id, name, credential_hash, agent_version, paired_at, last_seen, revoked)
        VALUES (?, ?, ?, ?, ?, NULL, 0)`,
-      device.id, device.name, credentialHash,
-      typeof body?.agentVersion === "string" ? body.agentVersion : null,
-      nowIso());
+      device.id, device.name, credentialHash, agentVersion, nowIso());
     this.sql.exec(
       `INSERT INTO assignments (device_id, user_id, can_view, can_lock, can_unlock)
        VALUES (?, ?, ?, ?, ?)`,
-      device.id, pairing.owner_user_id, pairing.can_view,
+      device.id, pairing.owner_user_id,
+      (pairing.can_view === 1 || pairing.can_lock === 1 ||
+       pairing.can_unlock === 1) ? 1 : 0,
       pairing.can_lock, pairing.can_unlock);
+    this.rateClear(pairKey);
     this.audit(`device:${device.name}`, "device_paired", "ok", device);
     this.broadcastDevicesChanged();
     return json({
@@ -723,11 +1100,15 @@ export class RelayDO {
     const { user: actor, response } = await this.requireAdmin(request);
     if (response) return response;
     const body = await this.readJson(request);
-    if (!validUsername(body?.username)) {
+    if (!isRecord(body)) return error(400, "Invalid request body.");
+    if (!validUsername(body.username)) {
       return error(400, "Username must be 3-32 characters (letters, digits, _ . -).");
     }
-    if (!validPassword(body?.password)) {
+    if (!validPassword(body.password)) {
       return error(400, "Password must be at least 10 characters.");
+    }
+    if (body.role !== undefined && body.role !== "Admin" && body.role !== "User") {
+      return error(400, "Role must be Admin or User.");
     }
     const passwordHash = await hashPassword(body.password);
     // Check + insert synchronously after hashing (see handleSetup).
@@ -759,10 +1140,17 @@ export class RelayDO {
     const { user: actor, response } = await this.requireAdmin(request);
     if (response) return response;
     const body = await this.readJson(request);
-    if (body?.newPassword != null && !validPassword(body.newPassword)) {
+    if (!isRecord(body) ||
+        (body.role !== undefined && body.role !== "Admin" && body.role !== "User") ||
+        (body.disabled !== undefined && typeof body.disabled !== "boolean") ||
+        (body.role === undefined && body.disabled === undefined &&
+         body.newPassword === undefined)) {
+      return error(400, "Nothing valid to update.");
+    }
+    if (body.newPassword != null && !validPassword(body.newPassword)) {
       return error(400, "Password must be at least 10 characters.");
     }
-    const newHash = body?.newPassword != null
+    const newHash = body.newPassword != null
       ? await hashPassword(body.newPassword) : null;
     // Guards + update synchronously after any hashing.
     const row = this.one("SELECT * FROM users WHERE id = ?", id);
@@ -786,8 +1174,11 @@ export class RelayDO {
       // Password reset signs the user out everywhere.
       this.sql.exec("DELETE FROM sessions WHERE user_id = ?", id);
     }
-    if (body?.disabled === true) {
+    if (body.disabled === true) {
       this.sql.exec("DELETE FROM sessions WHERE user_id = ?", id);
+    }
+    if (newHash || body.disabled === true) {
+      this.closeEventSockets((a) => a.userId === id);
     }
     this.audit(actor.username, "user_updated", "ok", null, target.username);
     return json({ ok: true });
@@ -809,7 +1200,10 @@ export class RelayDO {
     this.sql.exec("DELETE FROM users WHERE id = ?", id);
     this.sql.exec("DELETE FROM sessions WHERE user_id = ?", id);
     this.sql.exec("DELETE FROM assignments WHERE user_id = ?", id);
-    this.audit(actor.username, "user_deleted", "ok");
+    this.sql.exec(
+      "DELETE FROM pairing_codes WHERE owner_user_id = ? AND redeemed_at IS NULL", id);
+    this.closeEventSockets((a) => a.userId === id);
+    this.audit(actor.username, "user_deleted", "ok", null, target.username);
     return json({ ok: true });
   }
 
@@ -854,6 +1248,12 @@ export class RelayDO {
       }
     }
     if (!device) {
+      const wsKey = `device-ws:${this.clientIp(request)}`;
+      if (!this.rateOk(wsKey, 30, 5 * 60_000)) {
+        return tooManyRequests("Too many connection attempts.",
+          this.retryAfterSeconds(wsKey, 5 * 60_000));
+      }
+      this.rateRecord(wsKey, 5 * 60_000);
       // Deliberately no detail about which part failed.
       return error(401, "Unauthorized.");
     }
@@ -867,7 +1267,13 @@ export class RelayDO {
     server.serializeAttachment({ kind: "device", deviceId: device.id });
     this.sql.exec("UPDATE devices SET last_seen = ? WHERE id = ?",
       nowIso(), device.id);
-    this.audit(`device:${device.name}`, "device_online", "ok", device);
+    // Throttle: a flapping agent must not flood the audit log
+    // (and push out security entries) or burn write quota.
+    const lastOnlineAudit = this.onlineAudits.get(device.id) ?? 0;
+    if (Date.now() - lastOnlineAudit > 5 * 60_000) {
+      this.onlineAudits.set(device.id, Date.now());
+      this.audit(`device:${device.name}`, "device_online", "ok", device);
+    }
     this.broadcastDevicesChanged();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -876,12 +1282,16 @@ export class RelayDO {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return error(426, "WebSocket upgrade required.");
     }
+    if (!this.originOk(request)) return error(400, "Invalid origin.");
     const user = await this.currentUser(request);
     if (!user) return error(401, "Not signed in.");
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.ctx.acceptWebSocket(server, ["events"]);
-    server.serializeAttachment({ kind: "events", userId: user.id });
+    server.serializeAttachment({
+      kind: "events", userId: user.id,
+      sessionTokenHash: user.sessionTokenHash,
+    });
     server.send(JSON.stringify({ type: "ready" }));
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -901,18 +1311,22 @@ export class RelayDO {
 
     if (parsed?.type === "status" && parsed.status) {
       this.storeStatus(attachment.deviceId, parsed.status, false);
-    } else if (parsed?.type === "command_result" && parsed.result) {
+    } else if (parsed?.type === "command_result" && isRecord(parsed.result)) {
       const pending = this.pending.get(parsed.result.commandId);
-      if (pending) {
+      // A result only counts from the device the command was sent
+      // to; another paired PC cannot fake an unlock outcome.
+      if (pending && pending.deviceId === attachment.deviceId) {
         clearTimeout(pending.timer);
         this.pending.delete(parsed.result.commandId);
         pending.resolve({
-          commandId: parsed.result.commandId ?? "",
+          commandId: parsed.result.commandId,
           success: parsed.result.success === true,
-          code: typeof parsed.result.code === "string" ? parsed.result.code : "error",
-          message: typeof parsed.result.message === "string" ? parsed.result.message : "",
-          lockoutSeconds: parsed.result.lockoutSeconds ?? null,
-          status: parsed.result.status ?? null,
+          code: cleanText(parsed.result.code, 64) || "error",
+          message: cleanText(parsed.result.message, 256),
+          lockoutSeconds: Number.isFinite(parsed.result.lockoutSeconds)
+            ? Math.max(0, Math.min(86_400, Math.round(parsed.result.lockoutSeconds)))
+            : null,
+          status: sanitizeStatus(parsed.result.status),
         });
       }
     }
@@ -921,6 +1335,7 @@ export class RelayDO {
   async webSocketClose(ws) {
     const attachment = ws.deserializeAttachment() ?? {};
     if (attachment.kind !== "device") return;
+    this.failPending(attachment.deviceId, ws);
     const others = this.ctx.getWebSockets(`device:${attachment.deviceId}`)
       .filter((s) => s !== ws);
     if (others.length === 0) {
@@ -941,7 +1356,12 @@ export class RelayDO {
    * Broadcasts only when the meaningful state changed.
    */
   storeStatus(deviceId, status, force) {
-    const snapshot = { ...status, reportedAtUtc: nowIso() };
+    const clean = sanitizeStatus(status);
+    if (!clean) return;
+    if (!this.one("SELECT id FROM devices WHERE id = ? AND revoked = 0", deviceId)) {
+      return;
+    }
+    const snapshot = { ...clean, reportedAtUtc: nowIso() };
     const comparable = JSON.stringify({ ...snapshot, reportedAtUtc: "" });
     const previous = this.statusWrites.get(deviceId);
     const changed = !previous || previous.json !== comparable;

@@ -22,14 +22,16 @@ public sealed class DeviceHub : Hub
     private readonly RelayStore _store;
     private readonly DeviceConnections _connections;
     private readonly EventBroadcaster _events;
+    private readonly RateLimiter _limiter;
     private readonly ILogger<DeviceHub> _logger;
 
     public DeviceHub(RelayStore store, DeviceConnections connections,
-        EventBroadcaster events, ILogger<DeviceHub> logger)
+        EventBroadcaster events, RateLimiter limiter, ILogger<DeviceHub> logger)
     {
         _store = store;
         _connections = connections;
         _events = events;
+        _limiter = limiter;
         _logger = logger;
     }
 
@@ -40,6 +42,15 @@ public sealed class DeviceHub : Hub
         var http = Context.GetHttpContext();
         string? deviceId = http?.Request.Headers[DeviceIdHeader].FirstOrDefault();
         string? credential = http?.Request.Headers[DeviceCredentialHeader].FirstOrDefault();
+
+        string ip = http?.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        if (!_limiter.TryAcquire($"hub:{ip}", maxAttempts: 60,
+                window: TimeSpan.FromMinutes(5)))
+        {
+            _logger.LogWarning("Rejected device hub connection (rate limited).");
+            Context.Abort();
+            return Task.CompletedTask;
+        }
 
         RelayDevice? device = null;
         if (!string.IsNullOrEmpty(deviceId) && !string.IsNullOrEmpty(credential))
@@ -86,12 +97,19 @@ public sealed class DeviceHub : Hub
     }
 
     /// <summary>Agent -> relay status snapshot (on connect + periodic).</summary>
-    public Task ReportStatus(DeviceStatus status)
+    public Task ReportStatus(DeviceStatus? status)
     {
-        if (DeviceId is not { } deviceId)
+        if (DeviceId is not { } deviceId || status == null)
             return Task.CompletedTask;
 
-        status.ReportedAtUtc = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
+        if (status.PausedUntilUtc is { } paused &&
+            (paused < now.AddDays(-1) || paused > now.AddDays(7)))
+            status.PausedUntilUtc = null;
+        if (status.UnlockedUntilUtc is { } unlocked &&
+            (unlocked < now.AddDays(-1) || unlocked > now.AddDays(7)))
+            status.UnlockedUntilUtc = null;
+        status.ReportedAtUtc = now;
         _store.Mutate(data =>
         {
             var d = data.Devices.FirstOrDefault(x => x.Id == deviceId);

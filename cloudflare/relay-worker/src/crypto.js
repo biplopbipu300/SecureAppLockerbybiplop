@@ -62,8 +62,9 @@ export async function sha256Hex(text) {
 
 /** Constant-time string comparison (lengths must match to pass). */
 export function timingSafeEqual(a, b) {
-  const ea = encoder.encode(a ?? "");
-  const eb = encoder.encode(b ?? "");
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const ea = encoder.encode(a);
+  const eb = encoder.encode(b);
   if (ea.length !== eb.length) return false;
   // Workers provides crypto.subtle.timingSafeEqual; fall back to a
   // manual loop so this file also runs under plain Node for tests.
@@ -93,7 +94,10 @@ export async function hashPassword(password) {
 }
 
 export async function verifyPassword(password, stored) {
-  if (!password || !stored) return false;
+  if (typeof password !== "string" || !password ||
+      password.length > 256 || typeof stored !== "string" || !stored) {
+    return false;
+  }
   try {
     const parts = stored.split("$");
     if (parts.length !== 4 || parts[0] !== "pbkdf2-sha256") return false;
@@ -129,17 +133,23 @@ const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 /** Human-typed one-time pairing code, e.g. "K7QX-9MDP". */
 export function newPairingCode() {
-  const bytes = randomBytes(8);
+  // Rejection sampling: 31-char alphabet, accept bytes < 248
+  // (31*8) so every character is exactly uniform, no modulo bias.
   let code = "";
-  for (let i = 0; i < 8; i++) {
-    if (i === 4) code += "-";
-    code += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  while (code.replace("-", "").length < 8) {
+    for (const byte of randomBytes(16)) {
+      if (byte >= 248) continue;
+      if (code.length === 4) code += "-";
+      code += CODE_ALPHABET[byte % CODE_ALPHABET.length];
+      if (code.replace("-", "").length === 8) break;
+    }
   }
   return code;
 }
 
 export function normalizePairingCode(code) {
-  return (code ?? "").trim().toUpperCase().replaceAll("-", "");
+  if (typeof code !== "string") return "";
+  return code.trim().toUpperCase().replace(/[\s-]/g, "");
 }
 
 // ----------------------- command signing ---------------------------

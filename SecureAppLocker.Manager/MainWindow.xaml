@@ -566,7 +566,7 @@
 								<TextBlock Text="Add or customize a language by placing a single JSON file in the Languages folder and clicking Reload. Contributions are welcome via GitHub." local:Loc.Key="Language.CommunityDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 								<StackPanel Orientation="Horizontal" Spacing="8">
 									<Button Content="Open Languages Folder" local:Loc.Key="Language.OpenFolder" Click="OpenLanguagesFolder_Click" MinWidth="180" />
-									<HyperlinkButton Content="Contribute a Translation on GitHub" local:Loc.Key="Language.ContributeLink" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker/wiki/Translation-Guide" VerticalAlignment="Center" />
+									<HyperlinkButton Content="Contribute a Translation on GitHub" local:Loc.Key="Language.ContributeLink" NavigateUri="https://github.com/biplopbipu300/SecureAppLockerbybiplop/wiki/Translation-Guide" VerticalAlignment="Center" />
 								</StackPanel>
 							</StackPanel>
 						</StackPanel>
@@ -586,7 +586,7 @@
 									<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
 										<TextBlock Text="SecureAppLocker" Style="{ThemeResource SubtitleTextBlockStyle}" FontWeight="SemiBold" />
 										<TextBlock x:Name="AboutVersionText" Text="Version 1.2.0" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-										<TextBlock Text="System-level application locker for Windows by Osman Onur Koç" local:Loc.Key="About.Tagline" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+										<TextBlock Text="System-level application locker for Windows. Based on the original SecureAppLocker by Osman Onur Koç (MIT License)." local:Loc.Key="About.Tagline" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
 									</StackPanel>
 
 									<Button x:Name="CopyVersionButton" Grid.Column="2" Content="Copy version" local:Loc.Key="About.CopyVersion" Click="CopyVersion_Click" VerticalAlignment="Center" />
@@ -616,17 +616,17 @@
 							<StackPanel Spacing="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 								<TextBlock Text="Links &amp; Resources" local:Loc.Key="About.LinksTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" />
 								<StackPanel Spacing="2">
-									<HyperlinkButton Content="GitHub Repository" local:Loc.Key="About.LinkGitHub" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker" Padding="4,6" />
-									<HyperlinkButton Content="Releases &amp; Changelog" local:Loc.Key="About.LinkReleases" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker/releases" Padding="4,6" />
-									<HyperlinkButton Content="Report an Issue" local:Loc.Key="About.LinkIssues" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker/issues" Padding="4,6" />
-									<HyperlinkButton Content="Developer Website (osmanonurkoc.com)" local:Loc.Key="About.LinkWebsite" NavigateUri="https://www.osmanonurkoc.com" Padding="4,6" />
+									<HyperlinkButton Content="GitHub Repository" local:Loc.Key="About.LinkGitHub" NavigateUri="https://github.com/biplopbipu300/SecureAppLockerbybiplop" Padding="4,6" />
+									<HyperlinkButton Content="Releases &amp; Changelog" local:Loc.Key="About.LinkReleases" NavigateUri="https://github.com/biplopbipu300/SecureAppLockerbybiplop/releases" Padding="4,6" />
+									<HyperlinkButton Content="Report an Issue" local:Loc.Key="About.LinkIssues" NavigateUri="https://github.com/biplopbipu300/SecureAppLockerbybiplop/issues" Padding="4,6" />
+									<HyperlinkButton Content="Original project by Osman Onur Koç (upstream)" local:Loc.Key="About.LinkWebsite" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker" Padding="4,6" />
 								</StackPanel>
 							</StackPanel>
 
 							<StackPanel Spacing="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 								<TextBlock Text="License" local:Loc.Key="About.LicenseTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" />
 								<TextBlock Text="SecureAppLocker is open-source software released under the MIT License." local:Loc.Key="About.LicenseDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-								<HyperlinkButton Content="View MIT License on GitHub" local:Loc.Key="About.LinkLicense" NavigateUri="https://github.com/osmanonurkoc/SecureAppLocker/blob/main/LICENSE" Padding="4,4" />
+								<HyperlinkButton Content="View MIT License on GitHub" local:Loc.Key="About.LinkLicense" NavigateUri="https://github.com/biplopbipu300/SecureAppLockerbybiplop/blob/main/LICENSE" Padding="4,4" />
 							</StackPanel>
 						</StackPanel>
 						</StackPanel>
