@@ -68,6 +68,15 @@ jobs:
           --no-restore `
           -o ./publish/UI
 
+    - name: Build Remote Agent
+      run: |
+        dotnet publish SecureAppLocker.RemoteAgent/SecureAppLocker.RemoteAgent.csproj `
+          -c Release `
+          -r win-x64 `
+          --self-contained true `
+          --no-restore `
+          -o ./publish/RemoteAgent
+
     - name: Zip Release Artifacts
       shell: pwsh
       run: |
@@ -91,3 +100,16 @@ jobs:
         generate_release_notes: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: 10.0.x
+    - run: dotnet publish SecureAppLocker.Relay/SecureAppLocker.Relay.csproj -c Release -o ./publish/Relay
+    - uses: actions/upload-artifact@v6
+      with:
+        name: SecureAppLocker-Relay
+        path: ./publish/Relay
