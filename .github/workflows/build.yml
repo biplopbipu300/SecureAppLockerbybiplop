@@ -124,6 +124,9 @@ jobs:
 
   relay:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
     - uses: actions/checkout@v5
     - uses: actions/setup-dotnet@v5
@@ -134,3 +137,8 @@ jobs:
       with:
         name: SecureAppLocker-Relay
         path: ./publish/Relay
+    - name: Publish relay image to GHCR
+      run: |
+        echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+        docker build -f SecureAppLocker.Relay/Dockerfile -t ghcr.io/biplopbipu300/secureapplocker-relay:latest .
+        docker push ghcr.io/biplopbipu300/secureapplocker-relay:latest
