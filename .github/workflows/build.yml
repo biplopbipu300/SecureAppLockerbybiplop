@@ -77,6 +77,19 @@ jobs:
           --no-restore `
           -o ./publish/RemoteAgent
 
+    - name: Build Installer (Inno Setup)
+      shell: pwsh
+      run: |
+        $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+        if (-not (Test-Path $iscc)) {
+          choco install innosetup -y --no-progress
+        }
+        $version = "${{ github.event.inputs.version_tag }}"
+        if ([string]::IsNullOrEmpty($version)) { $version = "v0.1.$(Get-Date -Format 'yyMMdd')" }
+        $version = $version.TrimStart('v')
+        & $iscc "/DMyAppVersion=$version" installer\SecureAppLocker.iss
+        if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+
     - name: Zip Release Artifacts
       shell: pwsh
       run: |
@@ -90,13 +103,21 @@ jobs:
         name: SecureAppLocker-Windows-x64
         path: ./SecureAppLocker-Release-*.zip
 
+    - name: Upload Installer Artifact
+      uses: actions/upload-artifact@v6
+      with:
+        name: SecureAppLocker-Setup-x64
+        path: ./installer/Output/SecureAppLocker-Setup-*.exe
+
     - name: Create GitHub Release
       if: github.event_name == 'workflow_dispatch'
       uses: softprops/action-gh-release@v2
       with:
         tag_name: ${{ github.event.inputs.version_tag }}
         name: SecureAppLocker ${{ github.event.inputs.version_tag }}
-        files: SecureAppLocker-Release-${{ github.event.inputs.version_tag }}.zip
+        files: |
+          SecureAppLocker-Release-${{ github.event.inputs.version_tag }}.zip
+          installer/Output/SecureAppLocker-Setup-*.exe
         generate_release_notes: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
