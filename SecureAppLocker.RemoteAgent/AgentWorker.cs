@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Net.Http.Json;
+using System.Net.WebSockets;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Hosting;
@@ -14,7 +16,9 @@ namespace SecureAppLocker.RemoteAgent;
 /// local SecureAppLocker service.
 ///
 ///  - Pairs with a one-time code entered in Manager (enrollment file).
-///  - Maintains a SignalR connection to the relay with reconnect/backoff.
+///  - Maintains a connection to the relay with reconnect/backoff:
+///    SignalR for the ASP.NET relay, raw WebSocket for the
+///    Cloudflare Workers relay (see AgentConfig.ResolveTransport).
 ///  - Verifies every command envelope (pinned relay ECDSA key, expiry
 ///    &lt;=60 s, single-use nonce) before touching the local service.
 ///  - Executes via the existing SecureAppLocker_CommandPipe protocol:
@@ -132,6 +136,8 @@ public sealed class AgentWorker : BackgroundService
             config.DeviceId = pair.DeviceId;
             config.SetCredential(pair.DeviceCredential);
             config.RelayPublicKeyPem = pair.RelayPublicKeyPem;
+            if (!string.IsNullOrWhiteSpace(pair.Transport))
+                config.Transport = pair.Transport.Trim();
             config.PairedAtUtc = DateTimeOffset.UtcNow;
             config.PairingCode = string.Empty; // one-time code consumed
             AgentConfigStore.Save(config);
@@ -149,6 +155,15 @@ public sealed class AgentWorker : BackgroundService
     // --------------------------- connection --------------------------
 
     private async Task RunConnectionAsync(AgentConfig config, CancellationToken ct)
+    {
+        if (string.Equals(config.ResolveTransport(), RelayTransports.WebSocket,
+                StringComparison.OrdinalIgnoreCase))
+            await RunWebSocketConnectionAsync(config, ct);
+        else
+            await RunSignalRConnectionAsync(config, ct);
+    }
+
+    private async Task RunSignalRConnectionAsync(AgentConfig config, CancellationToken ct)
     {
         string relay = config.RelayUrl.TrimEnd('/');
         string credential = config.GetCredential()!;
@@ -201,17 +216,10 @@ public sealed class AgentWorker : BackgroundService
         while (!ct.IsCancellationRequested && !revoked.Task.IsCompleted)
         {
             await Task.Delay(TimeSpan.FromSeconds(15), ct);
-            if (AgentConfigStore.LastWriteUtc != configStamp)
+            if (EnrollmentChanged(config, ref configStamp))
             {
-                var current = AgentConfigStore.Load();
-                if (!string.IsNullOrWhiteSpace(current.PairingCode) ||
-                    !string.Equals(current.RelayUrl, config.RelayUrl,
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    _logger.LogInformation("Enrollment changed; restarting connection.");
-                    return;
-                }
-                configStamp = AgentConfigStore.LastWriteUtc;
+                _logger.LogInformation("Enrollment changed; restarting connection.");
+                return;
             }
             if (connection.State == HubConnectionState.Connected)
                 await ReportStatusAsync(connection, ct);
@@ -230,6 +238,337 @@ public sealed class AgentWorker : BackgroundService
         {
             _logger.LogDebug("Status report failed: {Message}", ex.Message);
         }
+    }
+
+    // --------------------- websocket connection ----------------------
+    // Raw WebSocket transport for the Cloudflare Workers relay (free
+    // tier; no SignalR there). Wire format: single JSON text frames,
+    // camelCase:
+    //   relay -> agent  {"type":"command","envelope":{...}}
+    //                   {"type":"revoked"} | {"type":"pong"}
+    //   agent -> relay  {"type":"command_result","result":{...}}
+    //                   {"type":"status","status":{...}}
+    //                   {"type":"ping"}  (verbatim, see below)
+    // Status every 60 s (vs 15 s on SignalR) and a ping every 30 s
+    // keep relay-side hibernation effective. No inner reconnect
+    // loop: disconnects return/throw to ExecuteAsync, whose backoff
+    // and enrollment re-checks govern reconnects.
+
+    private const int MaxWebSocketMessageBytes = 64 * 1024;
+    // Must stay exactly this string: the relay registers a
+    // hibernation auto-response for it, answering {"type":"pong"}
+    // without waking the Durable Object.
+    private const string WebSocketPing = "{\"type\":\"ping\"}";
+
+    private async Task RunWebSocketConnectionAsync(AgentConfig config, CancellationToken ct)
+    {
+        string relay = config.RelayUrl.TrimEnd('/');
+        string credential = config.GetCredential()!;
+        DateTime configStamp = AgentConfigStore.LastWriteUtc;
+
+        using var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Authorization", $"Bearer {credential}");
+        socket.Options.SetRequestHeader("X-Device-Id", config.DeviceId);
+        // The app-level ping below replaces protocol keep-alives,
+        // which would defeat relay-side hibernation.
+        socket.Options.KeepAliveInterval = Timeout.InfiniteTimeSpan;
+
+        using (var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            connectTimeout.CancelAfter(TimeSpan.FromSeconds(30));
+            await socket.ConnectAsync(BuildWebSocketUri(relay), connectTimeout.Token);
+        }
+        var connectedAt = DateTimeOffset.UtcNow;
+        _logger.LogInformation("Connected to relay at {Relay} (websocket).", relay);
+
+        using var sendLock = new SemaphoreSlim(1, 1);
+        using var connectionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        CancellationToken token = connectionCts.Token;
+
+        await SendWebSocketStatusAsync(socket, sendLock, token);
+
+        Task<bool> receiveTask = ReceiveWebSocketLoopAsync(config, socket, sendLock, token);
+        Task statusTask = WebSocketStatusLoopAsync(socket, sendLock, token);
+        Task pingTask = WebSocketPingLoopAsync(socket, sendLock, token);
+        Task watchTask = EnrollmentWatchLoopAsync(config, configStamp, token);
+
+        Exception? failure = null;
+        try
+        {
+            Task finished = await Task.WhenAny(receiveTask, statusTask, pingTask, watchTask);
+            if (finished.IsFaulted)
+                failure = finished.Exception?.InnerException ?? finished.Exception;
+            // Normal completion = revoked or enrollment changed (both
+            // logged by their loops); cancellation = shutting down.
+        }
+        finally
+        {
+            connectionCts.Cancel();
+            try
+            {
+                await Task.WhenAll(receiveTask, statusTask, pingTask, watchTask);
+            }
+            catch
+            {
+                // Sibling loops fault/cancel during teardown; the
+                // first finisher above already decided the outcome.
+            }
+            await TryCloseWebSocketAsync(socket);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        if (failure != null)
+        {
+            if (DateTimeOffset.UtcNow - connectedAt >= TimeSpan.FromSeconds(60))
+            {
+                // Healthy connection dropped: reconnect promptly
+                // instead of backing off.
+                _logger.LogWarning(
+                    "WebSocket connection lost ({Type}): {Message}. Reconnecting.",
+                    failure.GetType().Name, failure.Message);
+                return;
+            }
+            // Short-lived connection: throw so the outer loop's
+            // backoff prevents hammering a rejecting relay.
+            throw failure;
+        }
+    }
+
+    private static Uri BuildWebSocketUri(string relay)
+    {
+        var uri = new Uri(relay, UriKind.Absolute);
+        var builder = new UriBuilder(uri)
+        {
+            Scheme = string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)
+                ? "wss"
+                : "ws",
+            Path = uri.AbsolutePath.TrimEnd('/') + "/ws/device",
+            Query = string.Empty,
+            Fragment = string.Empty,
+        };
+        if (uri.IsDefaultPort)
+            builder.Port = -1; // don't carry :443/:80 into the ws URI
+        return builder.Uri;
+    }
+
+    /// <returns>True when the relay revoked this device.</returns>
+    private async Task<bool> ReceiveWebSocketLoopAsync(
+        AgentConfig config, ClientWebSocket socket,
+        SemaphoreSlim sendLock, CancellationToken ct)
+    {
+        var buffer = new byte[8192];
+        using var message = new MemoryStream();
+        while (!ct.IsCancellationRequested)
+        {
+            WebSocketReceiveResult result = await socket.ReceiveAsync(
+                new ArraySegment<byte>(buffer), ct);
+            if (result.MessageType == WebSocketMessageType.Close)
+                throw new IOException("Relay closed the WebSocket connection.");
+            if (result.MessageType != WebSocketMessageType.Text)
+                throw new InvalidDataException("Relay sent a non-text WebSocket frame.");
+
+            message.Write(buffer, 0, result.Count);
+            if (message.Length > MaxWebSocketMessageBytes)
+            {
+                await TryCloseWebSocketAsync(socket, WebSocketCloseStatus.MessageTooBig);
+                throw new InvalidDataException("Relay sent an oversized WebSocket message.");
+            }
+            if (!result.EndOfMessage)
+                continue;
+
+            bool revoked = await HandleWebSocketMessageAsync(
+                config, socket, sendLock,
+                new ReadOnlyMemory<byte>(message.GetBuffer(), 0, (int)message.Length), ct);
+            message.SetLength(0);
+            if (revoked)
+                return true;
+        }
+        return false;
+    }
+
+    /// <returns>True when the relay revoked this device.</returns>
+    private async Task<bool> HandleWebSocketMessageAsync(
+        AgentConfig config, ClientWebSocket socket, SemaphoreSlim sendLock,
+        ReadOnlyMemory<byte> payload, CancellationToken ct)
+    {
+        string? type;
+        CommandEnvelope? envelope = null;
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            JsonElement root = document.RootElement;
+            type = root.ValueKind == JsonValueKind.Object &&
+                   root.TryGetProperty("type", out JsonElement typeElement) &&
+                   typeElement.ValueKind == JsonValueKind.String
+                ? typeElement.GetString()
+                : null;
+            if (type == "command" &&
+                root.TryGetProperty("envelope", out JsonElement envelopeElement))
+            {
+                envelope = JsonSerializer.Deserialize<CommandEnvelope>(
+                    envelopeElement, JsonOptions);
+            }
+        }
+        catch (JsonException)
+        {
+            // Never log the payload: a command frame can carry the
+            // master password.
+            _logger.LogWarning("Ignoring malformed message from relay.");
+            return false;
+        }
+
+        switch (type)
+        {
+            case "command":
+            {
+                if (envelope == null)
+                {
+                    _logger.LogWarning("Ignoring command message without an envelope.");
+                    return false;
+                }
+                // Same verification + execution path as SignalR,
+                // sequential: one command at a time, as on the hub.
+                // (Ping/status run on their own loops meanwhile.)
+                CommandResult result = await ExecuteCommandAsync(config, envelope);
+                string reply = JsonSerializer.Serialize(
+                    new { type = "command_result", result }, JsonOptions);
+                await SendWebSocketTextAsync(socket, sendLock, reply, ct);
+                return false;
+            }
+            case "revoked":
+                _logger.LogWarning(
+                    "Device was unpaired/revoked by the admin. Clearing pairing.");
+                var current = AgentConfigStore.Load();
+                current.ClearPairing();
+                AgentConfigStore.Save(current);
+                return true;
+            case "pong":
+                return false; // reply to our ping; nothing to do
+            default:
+                _logger.LogDebug("Ignoring unknown relay message type.");
+                return false;
+        }
+    }
+
+    private async Task WebSocketStatusLoopAsync(
+        ClientWebSocket socket, SemaphoreSlim sendLock, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(60), ct);
+            await SendWebSocketStatusAsync(socket, sendLock, ct);
+        }
+    }
+
+    private async Task WebSocketPingLoopAsync(
+        ClientWebSocket socket, SemaphoreSlim sendLock, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30), ct);
+            await SendWebSocketTextAsync(socket, sendLock, WebSocketPing, ct);
+        }
+    }
+
+    private async Task SendWebSocketStatusAsync(
+        ClientWebSocket socket, SemaphoreSlim sendLock, CancellationToken ct)
+    {
+        DeviceStatus? status;
+        try
+        {
+            status = await QueryStatusAsync(ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // Local service unavailable/slow: skip this report, keep
+            // the connection (parity with SignalR ReportStatusAsync).
+            // Send failures below still propagate and tear down.
+            _logger.LogDebug("Status report failed: {Message}", ex.Message);
+            return;
+        }
+        if (status == null)
+            return;
+        string text = JsonSerializer.Serialize(
+            new { type = "status", status }, JsonOptions);
+        await SendWebSocketTextAsync(socket, sendLock, text, ct);
+    }
+
+    private static async Task SendWebSocketTextAsync(
+        ClientWebSocket socket, SemaphoreSlim sendLock, string text, CancellationToken ct)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(text);
+        // ClientWebSocket allows only one outstanding send; status,
+        // ping, and command results race here.
+        await sendLock.WaitAsync(ct);
+        try
+        {
+            await socket.SendAsync(
+                new ArraySegment<byte>(bytes), WebSocketMessageType.Text,
+                endOfMessage: true, ct);
+        }
+        finally
+        {
+            sendLock.Release();
+        }
+    }
+
+    private static async Task TryCloseWebSocketAsync(
+        ClientWebSocket socket,
+        WebSocketCloseStatus status = WebSocketCloseStatus.NormalClosure)
+    {
+        try
+        {
+            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await socket.CloseAsync(status, "closing", timeout.Token);
+            }
+        }
+        catch
+        {
+            try { socket.Abort(); } catch { /* already disposed */ }
+        }
+    }
+
+    // ------------------------ enrollment watch -----------------------
+
+    private async Task EnrollmentWatchLoopAsync(
+        AgentConfig config, DateTime configStamp, CancellationToken ct)
+    {
+        DateTime stamp = configStamp;
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(15), ct);
+            if (EnrollmentChanged(config, ref stamp))
+            {
+                _logger.LogInformation("Enrollment changed; restarting connection.");
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// True when Manager rewrote the enrollment file in a way that
+    /// requires dropping the current connection and letting the outer
+    /// loop re-pair/reconnect: a new pairing code, a different relay
+    /// URL or transport, or a cleared/changed device (local unpair).
+    /// Benign rewrites just refresh <paramref name="configStamp"/>.
+    /// </summary>
+    private static bool EnrollmentChanged(AgentConfig config, ref DateTime configStamp)
+    {
+        if (AgentConfigStore.LastWriteUtc == configStamp)
+            return false;
+        var current = AgentConfigStore.Load();
+        if (!string.IsNullOrWhiteSpace(current.PairingCode) ||
+            !string.Equals(current.RelayUrl ?? string.Empty,
+                config.RelayUrl ?? string.Empty, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(current.Transport ?? string.Empty,
+                config.Transport ?? string.Empty, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(current.DeviceId ?? string.Empty,
+                config.DeviceId ?? string.Empty, StringComparison.Ordinal))
+            return true;
+        configStamp = AgentConfigStore.LastWriteUtc;
+        return false;
     }
 
     // ---------------------------- commands ---------------------------

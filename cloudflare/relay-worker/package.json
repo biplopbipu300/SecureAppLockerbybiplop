@@ -1,0 +1,20 @@
+{
+  "description": "SecureAppLocker relay on Cloudflare Workers + Durable Objects (free tier, no card).",
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "name": "secureapplocker-relay-worker",
+  "private": true,
+  "scripts": {
+    "check": "node --check src/index.js && node --check src/relay.js && node --check src/crypto.js",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "tail": "wrangler tail",
+    "test": "node test/relay.test.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

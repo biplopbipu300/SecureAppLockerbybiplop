@@ -2,7 +2,7 @@
    Caches only the static shell for instant open / installability.
    API and hub traffic is always network-only: device state and
    commands must never be served from cache. */
-const CACHE = "sal-remote-shell-v1";
+const CACHE = "sal-remote-shell-v2";
 const SHELL = ["/", "/index.html", "/app.css", "/app.js",
   "/manifest.webmanifest", "/icon.svg"];
 
@@ -24,6 +24,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" ||
       url.pathname.startsWith("/api/") ||
+      url.pathname.startsWith("/ws/") ||
       url.pathname.startsWith("/hubs/")) {
     return; // network only
   }

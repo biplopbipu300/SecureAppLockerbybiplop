@@ -39,8 +39,7 @@ Binary icons are not stored in git; they are generated at build time by
   until then.
 
 - **Remote lock/unlock from anywhere (phase 3):** a cloud relay
-  (`SecureAppLocker.Relay`, ASP.NET Core + Docker, see
-  [docs/RELAY-DEPLOY.md](docs/RELAY-DEPLOY.md)) serves a dedicated
+  serves a dedicated
   installable web app (PWA) and routes ECDSA-signed, 60-second
   commands to paired Windows PCs running `SecureAppLocker.RemoteAgent`
   (outbound connection only, no inbound ports). Pairing is a one-time
@@ -48,7 +47,13 @@ Binary icons are not stored in git; they are generated at build time by
   Access. Locking is one tap (per device or lock-all); unlocking
   requires that PC's master password, verified on the PC with the
   usual failed-attempt lockout — the relay never stores it and cannot
-  unlock by itself.
+  unlock by itself. Two interchangeable relay implementations, same
+  API/PWA/security: **Cloudflare Workers + Durable Objects**
+  (`cloudflare/relay-worker`, completely free, no card, see
+  [docs/CLOUDFLARE-RELAY.md](docs/CLOUDFLARE-RELAY.md)) or
+  **self-hosted ASP.NET Core + Docker** (`SecureAppLocker.Relay`,
+  see [docs/RELAY-DEPLOY.md](docs/RELAY-DEPLOY.md)). The agent
+  auto-selects its transport (raw WebSocket vs SignalR) at pairing.
 - **User management (phase 3):** the owner is admin; admins create
   users, assign devices, and set per-user view/lock/unlock
   permissions. Every remote action is audit-logged.

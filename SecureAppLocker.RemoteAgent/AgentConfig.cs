@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SecureAppLocker.Core;
+using SecureAppLocker.Protocol;
 
 namespace SecureAppLocker.RemoteAgent;
 
@@ -27,12 +28,38 @@ public sealed class AgentConfig
     public string CredentialProtected { get; set; } = string.Empty;
     /// <summary>Pinned relay command-signing public key (PEM, not secret).</summary>
     public string RelayPublicKeyPem { get; set; } = string.Empty;
+    /// <summary>Transport announced by the relay at pairing:
+    /// "signalr" | "websocket". Empty in configs paired before this
+    /// field existed; ResolveTransport then auto-detects.</summary>
+    public string Transport { get; set; } = string.Empty;
     public DateTimeOffset? PairedAtUtc { get; set; }
 
     public bool IsPaired =>
         !string.IsNullOrEmpty(DeviceId) &&
         !string.IsNullOrEmpty(CredentialProtected) &&
         !string.IsNullOrEmpty(RelayPublicKeyPem);
+
+    /// <summary>
+    /// Effective transport: an explicit Transport from pairing wins;
+    /// otherwise auto-detect — a *.workers.dev relay is the
+    /// Cloudflare Workers relay (raw WebSocket), anything else is
+    /// the ASP.NET relay (SignalR). The SignalR default keeps
+    /// pre-existing paired configs working unchanged.
+    /// </summary>
+    public string ResolveTransport()
+    {
+        string? transport = Transport?.Trim();
+        if (string.Equals(transport, RelayTransports.WebSocket,
+                StringComparison.OrdinalIgnoreCase))
+            return RelayTransports.WebSocket;
+        if (string.Equals(transport, RelayTransports.SignalR,
+                StringComparison.OrdinalIgnoreCase))
+            return RelayTransports.SignalR;
+        if (Uri.TryCreate(RelayUrl, UriKind.Absolute, out Uri? uri) &&
+            uri.Host.EndsWith(".workers.dev", StringComparison.OrdinalIgnoreCase))
+            return RelayTransports.WebSocket;
+        return RelayTransports.SignalR;
+    }
 
     public string? GetCredential()
     {
@@ -60,6 +87,7 @@ public sealed class AgentConfig
         DeviceId = string.Empty;
         CredentialProtected = string.Empty;
         RelayPublicKeyPem = string.Empty;
+        Transport = string.Empty;
         PairedAtUtc = null;
     }
 }

@@ -2015,6 +2015,7 @@ namespace SecureAppLocker.Manager
             json["deviceId"] = string.Empty;
             json["credentialProtected"] = string.Empty;
             json["relayPublicKeyPem"] = string.Empty;
+            json["transport"] = string.Empty;
             SaveRemoteAgentJson(json);
             LoadRemoteEnrollment();
         }

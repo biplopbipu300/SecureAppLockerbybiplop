@@ -1,8 +1,10 @@
 "use strict";
 /* SecureAppLocker Remote PWA — vanilla JS, no build step.
-   Live status via Server-Sent Events (/api/events) with a slow
-   polling fallback; actions are optimistic only in the toast,
-   device state always comes back from the relay/agent. */
+   Works against both relays (same API): live status via WebSocket
+   (/api/events/ws, Cloudflare relay) or Server-Sent Events
+   (/api/events, ASP.NET relay), with a slow polling fallback;
+   actions are optimistic only in the toast, device state always
+   comes back from the relay/agent. */
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -162,13 +164,38 @@ document.querySelectorAll(".tab").forEach((tab) => {
 
 function startEvents() {
   stopEvents();
+  let debounce = null;
+  const onDevicesChanged = () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(refreshDevices, 250);
+  };
+  // Prefer a WebSocket (Cloudflare relay: hibernatable, free-plan
+  // friendly). The ASP.NET relay has no /api/events/ws, so if the
+  // socket fails before opening, fall back to its SSE endpoint.
+  // The 20 s polling below covers both failing.
+  try {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/api/events/ws`);
+    let opened = false;
+    ws.addEventListener("open", () => { opened = true; });
+    ws.addEventListener("message", (e) => {
+      try {
+        if (JSON.parse(e.data).type === "devices") onDevicesChanged();
+      } catch { /* ignore malformed frames */ }
+    });
+    ws.addEventListener("close", () => {
+      if (!opened && state.me) startSseEvents(onDevicesChanged);
+    });
+    ws.addEventListener("error", () => { try { ws.close(); } catch { } });
+    state.events = ws;
+  } catch {
+    startSseEvents(onDevicesChanged);
+  }
+}
+function startSseEvents(onDevicesChanged) {
   try {
     state.events = new EventSource("/api/events");
-    let debounce = null;
-    state.events.addEventListener("devices", () => {
-      clearTimeout(debounce);
-      debounce = setTimeout(refreshDevices, 250);
-    });
+    state.events.addEventListener("devices", onDevicesChanged);
   } catch { /* polling fallback below covers it */ }
 }
 function stopEvents() {

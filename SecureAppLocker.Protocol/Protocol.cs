@@ -14,6 +14,20 @@ public static class CommandTypes
 }
 
 /// <summary>
+/// Device-connection transports. The ASP.NET relay speaks SignalR;
+/// the Cloudflare Workers relay speaks raw WebSocket (JSON text
+/// frames carrying the same envelopes/results/status). The relay
+/// announces its transport in <see cref="PairResponse.Transport"/>;
+/// the agent persists it and can also auto-detect it from the relay
+/// URL when it is absent.
+/// </summary>
+public static class RelayTransports
+{
+    public const string SignalR = "signalr";
+    public const string WebSocket = "websocket";
+}
+
+/// <summary>
 /// One remote command, created and ECDSA-signed by the relay,
 /// verified by the agent before anything touches the local service.
 /// Expires at most 60 seconds after issue; nonce is single-use
@@ -84,4 +98,9 @@ public sealed class PairResponse
     /// <summary>PEM SubjectPublicKeyInfo of the relay command-signing key.
     /// The agent pins this and rejects commands signed by any other key.</summary>
     public string RelayPublicKeyPem { get; set; } = string.Empty;
+    /// <summary>Transport this relay expects the agent to connect with:
+    /// "signalr" | "websocket" (see <see cref="RelayTransports"/>).
+    /// Null/absent from older relays; the agent then auto-detects
+    /// from the relay URL.</summary>
+    public string? Transport { get; set; }
 }

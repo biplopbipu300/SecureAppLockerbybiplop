@@ -1,0 +1,29 @@
+# SecureAppLocker relay on Cloudflare Workers (Free plan, no card).
+# Deploy: see README.md in this folder / docs/CLOUDFLARE-RELAY.md.
+name = "secureapplocker-relay"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# PWA shell: reuse the ASP.NET relay's wwwroot as the single source
+# of truth. Static asset hits are served by Cloudflare directly and
+# do not invoke the Worker (no quota cost); /api/*, /ws/* and
+# /healthz have no matching asset and fall through to the Worker.
+[assets]
+directory = "../../SecureAppLocker.Relay/wwwroot"
+binding = "ASSETS"
+
+# One Durable Object instance (idFromName("relay")) owns all state
+# in SQLite and holds the device WebSockets with hibernation.
+# SQLite-backed classes are the only DO storage on the Free plan.
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "RelayDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayDO"]
+
+# Optional custom domain (needs the domain's DNS on Cloudflare;
+# the free *.workers.dev subdomain works without one):
+# routes = [{ pattern = "relay.example.com", custom_domain = true }]

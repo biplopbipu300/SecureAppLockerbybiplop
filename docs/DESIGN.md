@@ -277,6 +277,28 @@ Decisions/deviations from the sketch above:
   HttpOnly SameSite=Strict session cookie for now.
 
 
+### Cloudflare free relay — implemented (2026-12-12, pending account/deploy verification)
+Second relay implementation for the user's completely-free/no-card
+hosting requirement: `cloudflare/relay-worker` (plain JS, zero
+dependencies; one Durable Object with SQLite storage owning users/
+sessions/devices/assignments/pairing codes/audit/signing key;
+device + PWA-event WebSockets via the Hibernation API with
+ping auto-response; PWA shell served by Workers Static Assets from
+the shared `SecureAppLocker.Relay/wwwroot`). API shapes, pairing,
+permissions, audit, and ECDSA-signed 60 s command envelopes match
+the ASP.NET relay; RemoteAgent gained a raw-WebSocket transport
+selected by pairing-response `transport` field or `*.workers.dev`
+auto-detect (SignalR remains default for self-host). Known
+divergences: PBKDF2 100k iterations (Workers WebCrypto ceiling vs
+600k self-host; no account import between relays), no SSE endpoint
+(PWA uses events WebSocket here, SSE on ASP.NET), rate-limit
+windows in DO memory, data backup = Cloudflare account security
+(no DO SQLite export on free plan; loss means re-pairing). Quota
+estimate <500 billed requests/device/day vs 100k free. Full
+details + deploy/test steps: docs/CLOUDFLARE-RELAY.md. Logic-tested
+locally with a mock DO + node:sqlite harness; not yet deployed
+(no Cloudflare account yet) or Windows-verified.
+
 ### Phase 4 installer — implemented (2026-12-12, pending ISCC/CI + VM verification)
 Inno Setup 6 script `installer/SecureAppLocker.iss` + `docs/INSTALLER.md`:
 installs Service/Manager/UI/RemoteAgent to fixed

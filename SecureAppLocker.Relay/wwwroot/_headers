@@ -1,0 +1,10 @@
+# Cloudflare Workers Static Assets reads this file and applies
+# these headers to the PWA shell (which bypasses the Worker).
+# The ASP.NET relay sets the same headers in code and simply
+# serves this file as an inert static file.
+# connect-src 'self' covers the /api/events/ws WebSocket (same origin).
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'

@@ -576,6 +576,7 @@ app.MapPost("/api/pair", (
         DeviceId = device.Id,
         DeviceCredential = credential,
         RelayPublicKeyPem = signing.PublicKeyPem,
+        Transport = RelayTransports.SignalR,
     });
 });
 
