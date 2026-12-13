@@ -244,9 +244,7 @@ namespace SecureAppLocker.Service
 				if (isLocked && !wasLocked)
 				{
 					_logger.LogInformation("Windows Session Locked (WTS Polling). Invalidating all credential caches...");
-					_authCache.Clear();
-					_approvedPids.Clear();
-					NotifyTrayStatusChanged();
+					Relock("Windows session locked");
 				}
 				
 				wasLocked = isLocked;
@@ -347,9 +345,7 @@ namespace SecureAppLocker.Service
 				_activeUsbLabel = string.Empty;
 			}
 
-			_authCache.Clear();
-			_approvedPids.Clear();
-			NotifyTrayStatusChanged();
+			Relock("USB key removed");
 			_logger.LogInformation($"{reason} All unlock caches cleared.");
 			if (config.EnableLogging)
 			{
@@ -616,6 +612,22 @@ namespace SecureAppLocker.Service
 			catch { try { p.Kill(); } catch { } }
 		}
 
+		// Central relock: every path that ends an unlock (lock now,
+		// session lock, USB revoke, pause expiry, config change)
+		// clears every cache so running apps are re-enforced, and
+		// force-closes protected programs already open.
+		private void Relock(string reason, bool forceClose = true)
+		{
+			_authCache.Clear();
+			_approvedPids.Clear();
+			_safePids.Clear();
+			_knownPids.Clear();
+			_pendingTrustedRuns.Clear();
+			if (forceClose) ForceCloseProtectedApps(_appConfig);
+			NotifyTrayStatusChanged();
+			_logger.LogInformation($"Relocked ({reason}).");
+		}
+
 		// Lock means lock: already-open protected programs are
 		// force-closed immediately, not left running until restart.
 		private int ForceCloseProtectedApps(LockerConfig config)
@@ -734,7 +746,7 @@ namespace SecureAppLocker.Service
 				bool isAppUnlocked = _authCache.TryGetValue(appKey, out DateTime appExpiry) &&
 									 DateTime.UtcNow < appExpiry;
 
-				bool isActiveAppImmunity = _approvedPids.Values.Contains(appKey);
+				bool isActiveAppImmunity = false; // auth cache window is the only immunity
 
 				bool isParentApproved = false;
 				int parentId = GetParentProcessId(p);

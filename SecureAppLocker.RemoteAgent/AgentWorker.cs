@@ -156,6 +156,13 @@ public sealed class AgentWorker : BackgroundService
                     "Pairing rejected by relay ({Status}). Code may be expired; " +
                     "generate a new one in the web app and re-enter it in Manager.",
                     (int)response.StatusCode);
+                if ((int)response.StatusCode == 401)
+                {
+                    // Dead code: stop retrying, it only exhausts the
+                    // relay rate limit and blocks a fresh code.
+                    config.PairingCode = string.Empty;
+                    AgentConfigStore.Save(config);
+                }
                 return false;
             }
 

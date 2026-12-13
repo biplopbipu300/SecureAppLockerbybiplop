@@ -1775,6 +1775,23 @@ namespace SecureAppLocker.Manager
             try
             {
                 string fileName = System.IO.Path.GetFileName(filePath);
+                // Never protect the shell, logon, or SecureAppLocker
+                // itself: that locks the user out of the undo tool.
+                string[] denylist =
+                {
+                    "explorer.exe", "winlogon.exe", "dwm.exe", "ctfmon.exe",
+                    "csrss.exe", "smss.exe", "lsass.exe", "services.exe",
+                    "SecureAppLocker.Manager.exe", "SecureAppLocker.UI.exe",
+                    "SecureAppLocker.Service.exe", "SecureAppLocker.RemoteAgent.exe"
+                };
+                if (denylist.Contains(fileName, StringComparer.OrdinalIgnoreCase))
+                {
+                    StatusInfoBar.Title = "Cannot protect system components";
+                    StatusInfoBar.Message = $"{fileName} is part of Windows or SecureAppLocker and cannot be locked.";
+                    StatusInfoBar.Severity = InfoBarSeverity.Warning;
+                    StatusInfoBar.IsOpen = true;
+                    return false;
+                }
                 var versionInfo = System.Diagnostics.FileVersionInfo.GetVersionInfo(filePath);
 
                 string originalName = versionInfo.OriginalFilename ?? string.Empty;

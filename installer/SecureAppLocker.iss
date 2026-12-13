@@ -388,9 +388,13 @@ begin
     code and later the device credential / unlock passwords transit
     this address, so plain http to a remote host is refused. }
   Lower := Lowercase(Trim(Url));
-  Result := (Pos('https://', Lower) = 1) or
-            (Pos('http://localhost', Lower) = 1) or
-            (Pos('http://127.0.0.1', Lower) = 1);
+  Result := ((Pos('https://', Lower) = 1) and (Pos('@', Lower) = 0)) or
+            (Pos('http://localhost/', Lower) = 1) or
+            (Lower = 'http://localhost') or
+            (Pos('http://localhost:', Lower) = 1) or
+            (Pos('http://127.0.0.1/', Lower) = 1) or
+            (Lower = 'http://127.0.0.1') or
+            (Pos('http://127.0.0.1:', Lower) = 1);
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
