@@ -240,7 +240,7 @@ begin
   { The stored binPath value itself must be quoted: the app folder is under
     Program Files, and an unquoted service path with spaces is both
     a start-up failure risk and a classic privilege-escalation hole. }
-  BinPath := '"' + ExpandConstant('{app}\') + ExeRelPath + '"';
+  BinPath := ExpandConstant('{app}\') + ExeRelPath;
   if ServiceExists(Name) then
   begin
     { Upgrade / repair: point the existing service at the (possibly new)
