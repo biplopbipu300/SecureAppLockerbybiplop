@@ -237,7 +237,7 @@ var
   ResultCode: Integer;
   BinPath: String;
 begin
-  { The stored binPath value itself must be quoted: {app} is under
+  { The stored binPath value itself must be quoted: the app folder is under
     Program Files, and an unquoted service path with spaces is both
     a start-up failure risk and a classic privilege-escalation hole. }
   BinPath := '"' + ExpandConstant('{app}\') + ExeRelPath + '"';
@@ -427,7 +427,7 @@ begin
               'Stop it manually (services.msc) and run setup again.';
   if Result = '' then
   begin
-    { Tray/UI and Manager hold files under {app} open; CloseApplications
+    { Tray/UI and Manager hold files under the app folder open; CloseApplications
       asks nicely first, this is the backstop for the tray companion
       (which has no main window to close). Services are already stopped,
       so killing the UI here cannot trigger lockdown mode. }
