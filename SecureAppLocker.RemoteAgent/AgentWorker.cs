@@ -76,6 +76,19 @@ public sealed class AgentWorker : BackgroundService
 
                 if (!string.IsNullOrWhiteSpace(config.PairingCode))
                 {
+                    // Codes live 10 minutes; retrying an expired one
+                    // forever poisons the relay rate limit and blocks
+                    // a fresh code. Drop it and wait for a new one.
+                    if (AgentConfigStore.LastWriteUtc <
+                        DateTime.UtcNow.AddMinutes(-11))
+                    {
+                        _logger.LogWarning(
+                            "Pairing code expired; clearing it. Generate a " +
+                            "new code in the web app and enter it in Manager.");
+                        config.PairingCode = string.Empty;
+                        AgentConfigStore.Save(config);
+                        continue;
+                    }
                     bool paired = await TryPairAsync(config, stoppingToken);
                     await Task.Delay(
                         TimeSpan.FromSeconds(paired ? 1 : 30), stoppingToken);
@@ -776,7 +789,9 @@ public sealed class AgentWorker : BackgroundService
 
     private async Task<DeviceStatus?> QueryStatusAsync(CancellationToken ct)
     {
-        string? reply = await SendPipeAsync("GET_TRAY_STATUS", ct);
+        string? reply;
+        try { reply = await SendPipeAsync("GET_TRAY_STATUS", ct); }
+        catch { return null; } // status is best-effort, never fail a command
         if (string.IsNullOrEmpty(reply))
             return null;
 

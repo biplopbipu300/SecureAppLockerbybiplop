@@ -286,14 +286,25 @@ namespace SecureAppLocker.Core
             if (!PipeServerGuard.IsExpectedServer(pipeClient, "SecureAppLocker.Service.exe"))
                 throw new Exception("Config pipe server is not the SecureAppLocker service.");
 
-            using var reader = new StreamReader(pipeClient);
-            using var writer = new StreamWriter(pipeClient) { AutoFlush = true };
-
             string jsonPayload = System.Text.Json.JsonSerializer.Serialize(config, JsonOptions);
-            await writer.WriteLineAsync($"UPDATE_CONFIG|{jsonPayload}");
-            
+            // Raw byte IO: reader+writer on one pipe can lose the
+            // reply when the service closes after answering.
+            byte[] payload = System.Text.Encoding.UTF8.GetBytes(
+                $"UPDATE_CONFIG|{jsonPayload}\n");
+            await pipeClient.WriteAsync(payload);
+            await pipeClient.FlushAsync();
+
             using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
-            string? response = await reader.ReadLineAsync(readTimeout.Token);
+            var buffer = new byte[4096];
+            var reply = new System.Text.StringBuilder();
+            while (true)
+            {
+                int read = await pipeClient.ReadAsync(buffer, readTimeout.Token);
+                if (read == 0) break;
+                reply.Append(System.Text.Encoding.UTF8.GetString(buffer, 0, read));
+                if (reply.ToString().Contains('\n')) break;
+            }
+            string? response = reply.ToString().Split('\n')[0].TrimEnd('\r');
             
             if (response == "SUCCESS")
             {

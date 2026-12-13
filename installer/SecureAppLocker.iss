@@ -124,6 +124,7 @@ Root: HKLM; Subkey: "Software\Classes\exefile\shell\SecureAppLockerTrustedRun\co
 ; Offer to open Manager (first-run master-password setup) at the end of
 ; an interactive install. Services are already registered + started by
 ; CurStepChanged(ssPostInstall) before [Run] entries execute.
+Filename: "{app}\{#UiExe}"; Flags: nowait skipifsilent shellexec runasoriginaluser
 Filename: "{app}\{#ManagerExe}"; Description: "Open SecureAppLocker Manager to finish setup"; Flags: postinstall nowait skipifsilent shellexec
 
 [Code]

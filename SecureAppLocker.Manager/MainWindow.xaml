@@ -424,7 +424,7 @@
 										<TextBlock Text="Recovery Key Backup" local:Loc.Key="Password.RecoveryBackupTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" />
 										<TextBlock Text="View your locally encrypted offline recovery code after confirming your Master Password." local:Loc.Key="Password.RecoveryBackupDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 									</StackPanel>
-									<Button Grid.Column="1" Content="View Recovery Key" local:Loc.Key="Password.ViewRecoveryButton" Click="ViewRecovery_Click" VerticalAlignment="Center" />
+									<Button Grid.Column="1" Content="Generate New Recovery Code" local:Loc.Key="Password.ViewRecoveryButton" Click="ViewRecovery_Click" VerticalAlignment="Center" />
 								</Grid>
 							</StackPanel>
 						</StackPanel>

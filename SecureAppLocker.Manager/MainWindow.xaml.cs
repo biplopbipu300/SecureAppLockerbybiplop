@@ -2058,6 +2058,11 @@ namespace SecureAppLocker.Manager
         {
             string relayUrl = RemoteRelayUrlBox.Text.Trim().TrimEnd('/');
             string pairingCode = RemotePairingCodeBox.Text.Trim();
+            // Accept a pasted "Relay: ... / Pairing code: ..." block
+            // from the web app, not just the bare code.
+            var codeMatch = System.Text.RegularExpressions.Regex.Match(
+                pairingCode, @"[A-Za-z0-9]{4}-[A-Za-z0-9]{4}");
+            if (codeMatch.Success) pairingCode = codeMatch.Value.ToUpperInvariant();
             // https only (http loopback for dev): the pairing code,
             // device credential and unlock passwords transit here.
             if (!Uri.TryCreate(relayUrl, UriKind.Absolute, out Uri? uri) ||
