@@ -4,6 +4,14 @@ All notable changes to this version of SecureAppLocker.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [Semantic Versioning](https://semver.org).
 
+## [1.0.1] — 2026-12-13
+
+Smoothness fixes from first live install: installer service
+registration (double-quoted binPath), relay address prefilled in
+installer + Manager, RemoteAgent pipe reply loss
+(ObjectDisposedException on lock/unlock), duplicate device card on
+re-pairing, Manager pairing status refresh.
+
 ## [1.0.0] — 2026-12-12
 
 First production release: local app locking + hotkey lock + remote

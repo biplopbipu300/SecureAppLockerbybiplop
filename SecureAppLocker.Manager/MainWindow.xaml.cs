@@ -2016,8 +2016,26 @@ namespace SecureAppLocker.Manager
             catch { return string.Empty; } // wrong-typed value in file
         }
 
+        private DispatcherTimer? _remoteStatusTimer;
+
         private void LoadRemoteEnrollment()
         {
+            // Pairing completes in the background (agent redeems the
+            // code); refresh the card so "pending" does not stick.
+            if (_remoteStatusTimer == null)
+            {
+                _remoteStatusTimer = new DispatcherTimer
+                {
+                    Interval = TimeSpan.FromSeconds(5)
+                };
+                _remoteStatusTimer.Tick += (_, _) =>
+                {
+                    if (RemoteStatusText != null &&
+                        RemoteStatusText.Text.Contains("pending"))
+                        LoadRemoteEnrollment();
+                };
+                _remoteStatusTimer.Start();
+            }
             if (RemoteRelayUrlBox == null || RemoteStatusText == null) return;
             var json = LoadRemoteAgentJson();
             string relayUrl = RemoteJsonString(json, "relayUrl");

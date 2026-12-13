@@ -1055,6 +1055,23 @@ export class RelayDO {
     this.sql.exec(
       "UPDATE pairing_codes SET redeemed_at = ? WHERE code_hash = ?",
       Date.now(), codeHash);
+    // Re-pairing the same PC (same owner + device name) replaces the
+    // old entry instead of leaving a duplicate offline card behind.
+    const stale = this.all(
+      `SELECT d.id FROM devices d
+       JOIN assignments a ON a.device_id = d.id
+       WHERE d.revoked = 0 AND a.user_id = ? AND d.name = ?`,
+      pairing.owner_user_id, deviceName);
+    for (const row of stale) {
+      this.sql.exec(
+        "UPDATE devices SET revoked = 1, credential_hash = '' WHERE id = ?",
+        row.id);
+      this.sql.exec("DELETE FROM assignments WHERE device_id = ?", row.id);
+      this.failPending(row.id);
+      for (const ws of this.ctx.getWebSockets(`device:${row.id}`)) {
+        try { ws.close(1000, "replaced"); } catch { /* already gone */ }
+      }
+    }
     const device = { id: newId(), name: deviceName };
     this.sql.exec(
       `INSERT INTO devices

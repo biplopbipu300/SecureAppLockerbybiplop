@@ -4,23 +4,23 @@
 ; projects into .\publish\{Service,Manager,UI,RemoteAgent} and after
 ; scripts\generate-icons.py has produced the icon assets):
 ;
-;   ISCC.exe /DMyAppVersion=1.0.0 installer\SecureAppLocker.iss
+;   ISCC.exe /DMyAppVersion=1.0.1 installer\SecureAppLocker.iss
 ;
 ; Optional defines:
-;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.0.0)
+;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.0.1)
 ;   /DPublishDir=<path>    publish output root (default ..\publish)
 ;   /DOutputDir=<path>     installer output dir (default installer\Output)
 ;
 ; Silent deployment / enrollment (pairing code is one-time, 10-minute
 ; expiry; it is never written to the setup log by this script):
 ;
-;   SecureAppLocker-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+;   SecureAppLocker-Setup-1.0.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
 ;       /RELAYURL=https://relay.example.com /ENROLL=<pairing-code>
 ;
 ; See docs\INSTALLER.md for the full deployment + test guide.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.0.1"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -48,7 +48,7 @@ AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 ; Fixed quad version: CI date versions (0.1.261212) exceed the 65535
 ; per-part limit for Windows version resources.
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion=1.0.1.0
 VersionInfoProductName={#MyAppName}
 VersionInfoCompany={#MyAppPublisher}
 ; Fixed install dir under Program Files, deliberately not user-selectable:
