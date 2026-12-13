@@ -4,6 +4,13 @@ All notable changes to this version of SecureAppLocker.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [Semantic Versioning](https://semver.org).
 
+## [1.1.0] — 2026-12-13
+
+Overhaul: every pipe client uses one raw-byte helper (local password
+prompt could not connect to the service), Lock force-closes already
+open protected programs, uninstall requires the master password
+(silent: /UNINSTALLPASSWORD=).
+
 ## [1.0.1] — 2026-12-13
 
 Smoothness fixes from first live install: installer service

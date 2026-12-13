@@ -4,23 +4,23 @@
 ; projects into .\publish\{Service,Manager,UI,RemoteAgent} and after
 ; scripts\generate-icons.py has produced the icon assets):
 ;
-;   ISCC.exe /DMyAppVersion=1.0.1 installer\SecureAppLocker.iss
+;   ISCC.exe /DMyAppVersion=1.1.0 installer\SecureAppLocker.iss
 ;
 ; Optional defines:
-;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.0.1)
+;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.1.0)
 ;   /DPublishDir=<path>    publish output root (default ..\publish)
 ;   /DOutputDir=<path>     installer output dir (default installer\Output)
 ;
 ; Silent deployment / enrollment (pairing code is one-time, 10-minute
 ; expiry; it is never written to the setup log by this script):
 ;
-;   SecureAppLocker-Setup-1.0.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+;   SecureAppLocker-Setup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
 ;       /RELAYURL=https://relay.example.com /ENROLL=<pairing-code>
 ;
 ; See docs\INSTALLER.md for the full deployment + test guide.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.1"
+  #define MyAppVersion "1.1.0"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -48,7 +48,7 @@ AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 ; Fixed quad version: CI date versions (0.1.261212) exceed the 65535
 ; per-part limit for Windows version resources.
-VersionInfoVersion=1.0.1.0
+VersionInfoVersion=1.1.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoCompany={#MyAppPublisher}
 ; Fixed install dir under Program Files, deliberately not user-selectable:
@@ -484,6 +484,103 @@ end;
 
 { ---------- uninstall ---------- }
 
+{ Uninstall requires the master password (verified against the
+  PBKDF2 hash by the service binary itself). Silent uninstall must
+  pass /UNINSTALLPASSWORD=<password>. An administrator can always
+  bypass this by deleting files manually; the guard stops casual
+  removal by other users of the PC. }
+function VerifyUninstallPassword(const Password: String): Boolean;
+var
+  TmpFile: String;
+  ResultCode: Integer;
+begin
+  Result := False;
+  TmpFile := ExpandConstant('{tmp}\sal-uninstall-pw.txt');
+  if not SaveStringToFile(TmpFile, Password, False) then Exit;
+  if Exec(ExpandConstant('{app}\{#ServiceExe}'),
+          '--verify-uninstall "' + TmpFile + '"', '',
+          SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := ResultCode = 0;
+  DeleteFile(TmpFile);
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  Form: TSetupForm;
+  Label1: TNewStaticText;
+  PasswordEdit: TPasswordEdit;
+  OKButton, CancelButton: TNewButton;
+  Password: String;
+  Attempt: Integer;
+begin
+  Result := False;
+  Password := ExpandConstant('{param:UNINSTALLPASSWORD|}');
+  if Password <> '' then
+  begin
+    Result := VerifyUninstallPassword(Password);
+    if not Result then
+      Log('Uninstall blocked: wrong master password (silent).');
+    Exit;
+  end;
+  if UninstallSilent then
+  begin
+    { No password supplied: only allow if none is set (helper
+      returns success for empty password only in that case). }
+    Result := VerifyUninstallPassword('');
+    if not Result then
+      Log('Silent uninstall blocked: pass /UNINSTALLPASSWORD=<master password>.');
+    Exit;
+  end;
+  for Attempt := 1 to 3 do
+  begin
+    Form := CreateCustomForm();
+    try
+      Form.Caption := 'SecureAppLocker Uninstall';
+      Form.ClientWidth := ScaleX(360);
+      Form.ClientHeight := ScaleY(130);
+      Label1 := TNewStaticText.Create(Form);
+      Label1.Parent := Form;
+      Label1.Left := ScaleX(16);
+      Label1.Top := ScaleY(16);
+      Label1.Width := ScaleX(328);
+      Label1.WordWrap := True;
+      Label1.Caption := 'Enter the SecureAppLocker master password to uninstall:';
+      PasswordEdit := TPasswordEdit.Create(Form);
+      PasswordEdit.Parent := Form;
+      PasswordEdit.Left := ScaleX(16);
+      PasswordEdit.Top := ScaleY(52);
+      PasswordEdit.Width := ScaleX(328);
+      OKButton := TNewButton.Create(Form);
+      OKButton.Parent := Form;
+      OKButton.Left := ScaleX(176);
+      OKButton.Top := ScaleY(92);
+      OKButton.Width := ScaleX(80);
+      OKButton.Caption := 'Uninstall';
+      OKButton.ModalResult := mrOk;
+      OKButton.Default := True;
+      CancelButton := TNewButton.Create(Form);
+      CancelButton.Parent := Form;
+      CancelButton.Left := ScaleX(264);
+      CancelButton.Top := ScaleY(92);
+      CancelButton.Width := ScaleX(80);
+      CancelButton.Caption := 'Cancel';
+      CancelButton.ModalResult := mrCancel;
+      Form.ActiveControl := PasswordEdit;
+      if Form.ShowModal() <> mrOk then Exit;
+      Password := PasswordEdit.Text;
+    finally
+      Form.Free();
+    end;
+    if VerifyUninstallPassword(Password) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    MsgBox('Wrong master password. Uninstall blocked.', mbError, MB_OK);
+  end;
+end;
+
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
@@ -492,10 +589,7 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
-    { Stop + delete both services before files are removed. Uninstall
-      already requires administrator; there is deliberately no fake
-      "uninstall password" yet (see docs\INSTALLER.md) — a real one
-      must verify against the master-password hash via the service. }
+    { Master password already verified in InitializeUninstall. }
     StopServiceAndWait(AgentServiceName);
     StopServiceAndWait(ServiceName);
     KillProcess('SecureAppLocker.UI.exe');

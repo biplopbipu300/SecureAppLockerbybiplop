@@ -3116,12 +3116,8 @@ namespace SecureAppLocker.Manager
                 if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
                     return null;
 
-                using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
-                using var reader = new StreamReader(client, leaveOpen: true);
-
-                await writer.WriteLineAsync(request);
                 using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
-                return await reader.ReadLineAsync(timeout.Token);
+                return await PipeLineClient.SendAsync(client, request, timeout.Token);
             }
             catch
             {

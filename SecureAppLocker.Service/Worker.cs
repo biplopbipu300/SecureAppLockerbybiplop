@@ -616,6 +616,46 @@ namespace SecureAppLocker.Service
 			catch { try { p.Kill(); } catch { } }
 		}
 
+		// Lock means lock: already-open protected programs are
+		// force-closed immediately, not left running until restart.
+		private int ForceCloseProtectedApps(LockerConfig config)
+		{
+			var activeApps = config.ProtectedApps.Where(a => a.IsEnabled).ToList();
+			if (activeApps.Count == 0) return 0;
+			int closed = 0;
+			foreach (var p in Process.GetProcesses())
+			{
+				try
+				{
+					if (p.SessionId == 0) continue;
+					string name = p.ProcessName;
+					if (name.StartsWith("SecureAppLocker", StringComparison.OrdinalIgnoreCase))
+						continue;
+					bool match = activeApps.Any(a =>
+						name.Equals(System.IO.Path.GetFileNameWithoutExtension(a.Name),
+							StringComparison.OrdinalIgnoreCase));
+					if (!match)
+					{
+						try
+						{
+							string original = p.MainModule?.FileVersionInfo.OriginalFilename ?? string.Empty;
+							match = activeApps.Any(a =>
+								!string.IsNullOrWhiteSpace(a.OriginalFileName) &&
+								original.Equals(a.OriginalFileName, StringComparison.OrdinalIgnoreCase));
+						}
+						catch { }
+					}
+					if (match) { KillProcessTree(p); closed++; }
+				}
+				catch { }
+				finally { p.Dispose(); }
+			}
+			_knownPids.Clear();
+			if (closed > 0)
+				_logger.LogInformation($"Lock force-closed {closed} protected program(s).");
+			return closed;
+		}
+
 		private bool IsMatchWithWildcard(string pattern, string target)
 		{
 			if (string.IsNullOrWhiteSpace(pattern) || string.IsNullOrWhiteSpace(target)) return false;
@@ -1180,6 +1220,7 @@ namespace SecureAppLocker.Service
 									_authCache.Clear();
 									_approvedPids.Clear();
 									_safePids.Clear();
+									ForceCloseProtectedApps(currentConfig);
 									NotifyTrayStatusChanged();
 									NotifyManagerPauseCleared();
 									_logger.LogInformation(request == "REMOTE_LOCK_NOW" ? "Lock Now triggered remotely via relay." : "Manual Lock Now triggered from tray.");

@@ -527,13 +527,9 @@ namespace SecureAppLocker.UI
 				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
 					return null;
 
-				using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
-				using var reader = new StreamReader(client, leaveOpen: true);
-
 				using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 				timeout.CancelAfter(TimeSpan.FromSeconds(15));
-				await writer.WriteLineAsync(request.AsMemory(), timeout.Token);
-				response = await reader.ReadLineAsync(timeout.Token);
+				response = await PipeLineClient.SendAsync(client, request, timeout.Token);
 			}
 			catch
 			{

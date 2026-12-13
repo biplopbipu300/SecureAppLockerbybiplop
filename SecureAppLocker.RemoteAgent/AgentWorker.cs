@@ -843,22 +843,6 @@ public sealed class AgentWorker : BackgroundService
         if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
             throw new InvalidOperationException(
                 "Command pipe server is not the SecureAppLocker service.");
-        // Raw byte IO: a StreamReader+StreamWriter pair on one pipe
-        // loses the reply when the service closes its end right after
-        // answering (ObjectDisposedException: closed pipe).
-        byte[] payload = System.Text.Encoding.UTF8.GetBytes(request + "\n");
-        await client.WriteAsync(payload, timeout.Token);
-        await client.FlushAsync(timeout.Token);
-        var buffer = new byte[4096];
-        var reply = new System.Text.StringBuilder();
-        while (true)
-        {
-            int read = await client.ReadAsync(buffer, timeout.Token);
-            if (read == 0) break;
-            reply.Append(System.Text.Encoding.UTF8.GetString(buffer, 0, read));
-            if (reply.ToString().Contains('\n')) break;
-        }
-        string line = reply.ToString().Split('\n')[0].TrimEnd('\r');
-        return line.Length == 0 ? null : line;
+        return await PipeLineClient.SendAsync(client, request, timeout.Token);
     }
 }

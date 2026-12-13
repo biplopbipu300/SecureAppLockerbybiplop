@@ -244,12 +244,8 @@ namespace SecureAppLocker.UI
 				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
 					return false;
 
-				using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
-				using var reader = new StreamReader(client, leaveOpen: true);
-
-				await writer.WriteLineAsync("GET_TRAY_STATUS");
 				using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
-				string? payload = await reader.ReadLineAsync(readTimeout.Token);
+				string? payload = await PipeLineClient.SendAsync(client, "GET_TRAY_STATUS", readTimeout.Token);
 
 				if (!string.IsNullOrWhiteSpace(payload))
 				{
@@ -278,12 +274,8 @@ namespace SecureAppLocker.UI
 				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
 					return;
 
-				using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
-				using var reader = new StreamReader(client, leaveOpen: true);
-
-				await writer.WriteLineAsync("GET_UI_SETTINGS");
 				using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
-				string? payload = await reader.ReadLineAsync(readTimeout.Token);
+				string? payload = await PipeLineClient.SendAsync(client, "GET_UI_SETTINGS", readTimeout.Token);
 				if (string.IsNullOrWhiteSpace(payload))
 					return;
 
@@ -722,12 +714,8 @@ namespace SecureAppLocker.UI
 				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
 					return;
 
-				using var writer = new StreamWriter(client, leaveOpen: true) { AutoFlush = true };
-				using var reader = new StreamReader(client, leaveOpen: true);
-
-				await writer.WriteLineAsync("LOCK_NOW");
 				using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
-				string? response = await reader.ReadLineAsync(timeout.Token);
+				string? response = await PipeLineClient.SendAsync(client, "LOCK_NOW", timeout.Token);
 
 				if (response == "SUCCESS")
 				{
