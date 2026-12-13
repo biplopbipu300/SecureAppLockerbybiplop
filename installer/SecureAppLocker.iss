@@ -371,11 +371,11 @@ begin
     'Remote Access (optional)',
     'Pair this PC with your SecureAppLocker web app',
     'Generate a one-time pairing code in the web app (Pair device), ' +
-    'then enter your relay address and the code here. Leave both blank ' +
+    'then enter the code here (relay address is prefilled). Leave the code blank ' +
     'to skip — you can pair later in Manager > Protection > Remote Access.');
   EnrollPage.Add('Relay address (e.g. https://relay.example.com):', False);
   EnrollPage.Add('One-time pairing code:', True);
-  EnrollPage.Values[0] := ExpandConstant('{param:RELAYURL|}');
+  EnrollPage.Values[0] := ExpandConstant('{param:RELAYURL|https://applockbybiplop.biplopbipu300.workers.dev}');
   EnrollPage.Values[1] := ExpandConstant('{param:ENROLL|}');
 end;
 

@@ -2025,7 +2025,9 @@ namespace SecureAppLocker.Manager
             string deviceId = RemoteJsonString(json, "deviceId");
             string credential = RemoteJsonString(json, "credentialProtected");
 
-            RemoteRelayUrlBox.Text = relayUrl;
+            RemoteRelayUrlBox.Text = string.IsNullOrEmpty(relayUrl)
+                ? "https://applockbybiplop.biplopbipu300.workers.dev"
+                : relayUrl;
             RemoteStatusText.Text =
                 !string.IsNullOrEmpty(pairingCode)
                     ? "Pairing pending: the Remote Agent will redeem the code within a few seconds (codes expire after 10 minutes)."
