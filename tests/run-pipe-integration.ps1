@@ -32,6 +32,11 @@ $logFile = Join-Path $stage 'client.log'
     "PING`tPONG"
     "VERIFY_MASTER|$pw`tSUCCESS"
     "VERIFY_MASTER|wrong-password`tINVALID"
+    # Authenticated tamper-relax: wrong password must not relax,
+    # correct password must (this is the only way the hardened
+    # service DACL comes off for upgrade/uninstall).
+    "TAMPER_RELAX|wrong-password`tINVALID"
+    "TAMPER_RELAX|$pw`tSUCCESS"
 ) | Set-Content -Path $casesFile -Encoding ascii
 Remove-Item $resultFile, $logFile -ErrorAction SilentlyContinue
 
@@ -64,6 +69,31 @@ try {
     }
     Write-Host "service RUNNING: $state"
 
+    # Hardened service DACL (keep SDDL in sync with
+    # ServiceTamperGuard.HardenedSddl / installer): owner SYSTEM,
+    # deny STOP/DELETE/WRITE_DAC/WRITE_OWNER to Administrators.
+    # v1.2.3 left WRITE_DAC/WRITE_OWNER/CHANGE_CONFIG with admins
+    # and the creating admin as owner, so IObit simply rewrote
+    # the DACL and removed everything.
+    $hardened = 'O:SYG:SYD:(D;;WPSDWDWO;;;BA)(D;;WPSD;;;BU)(D;;WDWO;;;OW)(A;;GA;;;SY)(A;;CCLCSWRPLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)'
+    sc.exe sdset SecureAppLockerService $hardened
+    if ($LASTEXITCODE -ne 0) { throw "sc sdset hardened failed ($LASTEXITCODE)" }
+    $sdshow = (sc.exe sdshow SecureAppLockerService) -join ''
+    Write-Host "sdshow: $sdshow"
+    if ($sdshow -notmatch 'O:SY' -or $sdshow -notmatch [regex]::Escape('(D;;WPSDWDWO;;;BA)')) {
+        throw "hardened DACL readback mismatch: $sdshow"
+    }
+    # Even this admin runner must now be denied stop (deny ACE +
+    # no WRITE_DAC to rewrite it). TAMPER_RELAX in the cases
+    # below is the only way back.
+    sc.exe stop SecureAppLockerService 2>$null | Out-Null
+    Start-Sleep -Seconds 2
+    $state = (sc.exe query SecureAppLockerService | Select-String 'STATE').ToString()
+    if ($state -notmatch ':\s+4\s+RUNNING') {
+        throw "hardened service was stopped by admin sc stop: $state"
+    }
+    Write-Host 'hardened DACL denied admin stop as expected'
+
     # Restricted token approximates the non-elevated UI companion.
     # $wrapper is space-free by construction (staged under SystemDrive).
     & runas.exe /trustlevel:0x20000 "cmd.exe /c $wrapper"
@@ -84,6 +114,13 @@ try {
     $result = Get-Content $resultFile
     $result | Write-Host
     if ($result -notcontains 'ALL PASS') { throw 'pipe integration cases failed (see result above)' }
+    # After TAMPER_RELAX with the correct password the DACL is
+    # relaxed, so the finally-block stop/delete can proceed --
+    # proving legit upgrade/uninstall is not bricked.
+    $sdshow = (sc.exe sdshow SecureAppLockerService) -join ''
+    if ($sdshow -match [regex]::Escape('(D;;WPSDWDWO;;;BA)')) {
+        throw "DACL still hardened after TAMPER_RELAX: $sdshow"
+    }
     Write-Host 'ALL PIPE INTEGRATION TESTS PASSED'
 }
 finally {

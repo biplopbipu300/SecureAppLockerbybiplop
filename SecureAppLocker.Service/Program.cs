@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using SecureAppLocker.Service;
 using SecureAppLocker.Core;
 using Microsoft.Extensions.DependencyInjection;
@@ -56,6 +57,46 @@ if (args.Length >= 1 && args[0] == "--verify-uninstall")
         PasswordHasher.Verify(password.Trim(), config.EncryptedRecoveryCode))
         return 0;
     return 1;
+}
+
+// Authenticated tamper-relax: the installer/uninstaller runs
+//   SecureAppLocker.Service.exe --request-tamper-relax <password-file>
+// before stopping services for upgrade/uninstall. The running
+// service verifies the master password (or recovery code) over
+// the guarded command pipe and, as SYSTEM, relaxes the hardened
+// service DACLs. Admins no longer hold WRITE_DAC on the services,
+// so setup cannot relax them itself -- this is deliberate: it is
+// what stops force-uninstall tools doing the same. Exit 0 only
+// on a SUCCESS reply. Password file is deleted either way.
+if (args.Length >= 1 && args[0] == "--request-tamper-relax")
+{
+    if (args.Length < 2)
+        return 1;
+    string relaxPassword = string.Empty;
+    try
+    {
+        relaxPassword = File.ReadAllText(args[1],
+            System.Text.Encoding.UTF8).TrimEnd('\r', '\n');
+    }
+    catch { }
+    try { File.Delete(args[1]); } catch { }
+    try
+    {
+        using var client = new NamedPipeClientStream(
+            ".", "SecureAppLocker_CommandPipe",
+            PipeDirection.InOut, PipeOptions.Asynchronous);
+        await client.ConnectAsync(5000);
+        if (!PipeServerGuard.IsExpectedService(client, out _,
+                "SecureAppLockerService",
+                "SecureAppLocker.Service.exe"))
+            return 1;
+        using var timeout = new CancellationTokenSource(
+            TimeSpan.FromSeconds(20));
+        string? reply = await PipeLineClient.SendAsync(
+            client, "TAMPER_RELAX|" + relaxPassword, timeout.Token);
+        return reply == "SUCCESS" ? 0 : 1;
+    }
+    catch { return 1; }
 }
 
 var builder = Host.CreateApplicationBuilder(args);

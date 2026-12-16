@@ -214,7 +214,8 @@ namespace SecureAppLocker.Service
 				"AppLock by Biplop Remote Agent",
 				agentExe,
 				msg => _logger.LogWarning(msg),
-				stoppingToken), stoppingToken);
+				stoppingToken,
+				ServiceTamperGuard.MainServiceName), stoppingToken);
 
 			// Keep the main worker thread alive
 			try { await Task.Delay(Timeout.Infinite, stoppingToken); } catch (TaskCanceledException) { }
@@ -1573,7 +1574,8 @@ namespace SecureAppLocker.Service
 									bool isPasswordCommand =
 										command == "REMOTE_UNLOCK" || command == "REMOTE_PAUSE" || command == "UNLOCK" ||
 										command == "UNLOCK_SILENT" || command == "TRUSTED_RUN" ||
-										command == "TRUSTED_RUN_SILENT" || command == "VERIFY_MASTER";
+										command == "TRUSTED_RUN_SILENT" || command == "VERIFY_MASTER" ||
+									command == "TAMPER_RELAX";
 									bool gateHeld = false;
 								bool isSilentCommand =
 									command == "UNLOCK_SILENT" ||
@@ -1917,7 +1919,49 @@ namespace SecureAppLocker.Service
 											if (currentConfig.EnableLogging) LogManager.WriteLog("INVALID_PASSWORD", "MANAGER_LOGIN", "Wrong master password entered.");
 										}
 									}
-									else if (command != "CANCEL")
+
+						else if (command == "TAMPER_RELAX")
+						{
+							// Authenticated tamper-relax for upgrade /
+							// uninstall: master password or recovery
+							// code, same lockout gate as unlock. This
+							// is the only way the hardened service
+							// DACLs come off -- admins no longer hold
+							// WRITE_DAC, so setup cannot relax them
+							// itself and force-uninstall tools cannot
+							// either (short of taking ownership).
+							string password = request.Substring(separatorIndex + 1);
+							var currentConfig = _appConfig;
+
+							int lockoutSec = GetRemainingLockoutSeconds(currentConfig);
+							if (lockoutSec > 0)
+							{
+								if (pipeServer.IsConnected) await writer.WriteLineAsync($"LOCKED_OUT|{lockoutSec}");
+								return;
+							}
+
+							bool isValid = VerifyMasterPassword(currentConfig, password) ||
+								(!string.IsNullOrEmpty(currentConfig.EncryptedRecoveryCode) &&
+								 PasswordHasher.Verify(password.Trim(), currentConfig.EncryptedRecoveryCode));
+							if (isValid)
+							{
+								ResetLockoutState();
+								bool relaxed = ServiceTamperGuard.RelaxAll(
+									msg => _logger.LogWarning(msg));
+								if (pipeServer.IsConnected)
+									await writer.WriteLineAsync(relaxed ? "SUCCESS" : "ERROR");
+							}
+							else
+							{
+								var (lockedOut, value) = RecordFailedAttempt(currentConfig, "TAMPER_RELAX");
+								string reply = lockedOut
+									? $"LOCKED_OUT|{value}"
+									: (value > 0 ? $"INVALID|{value}" : "INVALID");
+								if (pipeServer.IsConnected) await writer.WriteLineAsync(reply);
+								_logger.LogWarning("Invalid password attempt for tamper relax.");
+							}
+						}
+							else if (command != "CANCEL")
 								{
 									// Malformed/unknown command: always
 									// reply so clients fail fast instead

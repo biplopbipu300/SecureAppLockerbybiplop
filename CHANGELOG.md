@@ -5,6 +5,32 @@ based on the original SecureAppLocker by Osman Onur Koç, MIT).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [Semantic Versioning](https://semver.org).
 
+## [1.2.4] — 2026-12-16
+
+### Fixed
+- **Force-uninstall resistance actually enforced:** v1.2.3's
+  service DACL denied STOP/DELETE to Administrators but left
+  them WRITE_DAC, WRITE_OWNER and CHANGE_CONFIG, with the
+  creating admin as object owner (implicit WRITE_DAC) — IObit
+  Uninstaller simply rewrote the DACL and removed a fresh
+  1.2.3 install (2 services, 1.2 GB) without the master
+  password, while local unlock itself worked. Now: owner
+  SYSTEM, deny STOP/DELETE/WRITE_DAC/WRITE_OWNER to
+  Administrators (query + start only), OWNER RIGHTS deny,
+  DACL readback verified at install (setup fails loudly if it
+  does not stick), both services re-assert the hardened DACL
+  every 2 s and re-register peers hardened, install-folder
+  delete-deny for Administrators/Users, and no forgeable pause
+  flag. The only way back is `TAMPER_RELAX` with the master
+  password/recovery code verified by the running service
+  (same lockout gate as unlock), so **upgrade now also
+  requires the master password** (silent: `/MASTERPASSWORD=`).
+  CI asserts the hardened SDDL, that admin `sc stop` is
+  denied, wrong-password relax fails, and correct-password
+  relax restores stoppability. Honest limit unchanged: an
+  admin can take ownership / kill SYSTEM processes with
+  SeDebugPrivilege; only PPL/ELAM resists that.
+
 ## [1.2.3] — 2026-12-16
 
 ### Added

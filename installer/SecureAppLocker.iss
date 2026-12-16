@@ -7,10 +7,10 @@
 ; projects into .\publish\Service, Manager, UI and RemoteAgent, and
 ; after scripts\generate-icons.py has produced the icon assets):
 ;
-;   ISCC.exe /DMyAppVersion=1.2.3 installer\SecureAppLocker.iss
+;   ISCC.exe /DMyAppVersion=1.2.4 installer\SecureAppLocker.iss
 ;
 ; Optional defines:
-;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.3)
+;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.4)
 ;   /DPublishDir=<path>    publish output root (default ..\publish)
 ;   /DOutputDir=<path>     installer output dir (default installer\Output)
 ;
@@ -20,13 +20,13 @@
 ; the setup log by this script). /ENROLL and /RELAYURL must be given
 ; together; there is no default relay address:
 ;
-;   SecureAppLocker-Setup-1.2.3.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+;   SecureAppLocker-Setup-1.2.4.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
 ;       /RELAYURL=https://relay.example.com /ENROLL=<pairing-code>
 ;
 ; See docs\INSTALLER.md for the full deployment + test guide.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.3"
+  #define MyAppVersion "1.2.4"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -144,6 +144,7 @@ const
 
 var
   ServicesFailed: Boolean;
+  VerifiedUninstallPassword: String;
 
 { ---------- small helpers ---------- }
 
@@ -259,20 +260,42 @@ end;
 { The master-password guard only runs inside this uninstaller.
   Force-uninstall tools (IObit etc.) run as admin, stop/delete the
   services and delete files directly, never invoking it. Two
-  layers raise the bar (neither stops a knowledgeable admin --
-  WRITE_DAC is deliberately retained so legitimate setup can
-  relax the DACL; only PPL/ELAM services resist admins):
-  1. Service DACL denies STOP (WP) and DELETE (SD) to
-     Administrators and Users. Generic force-uninstallers fail
-     their stop/delete step; this installer relaxes the DACL
-     first (upgrade, and uninstall AFTER password verification).
-  2. Mutual watchdog in both services restarts/re-registers the
-     peer. It honours a fresh pause flag written by this
-     installer before stopping services for upgrade/uninstall. }
+  v1.2.3 failed live: admins retained WRITE_DAC/WRITE_OWNER/
+  CHANGE_CONFIG and object ownership, so IObit rewrote the DACL
+  and removed everything. v1.2.4 removes all of those; see
+  HardenedSddl below. Neither layer stops a knowledgeable admin
+  (take-ownership / SeDebugPrivilege); only PPL/ELAM does. }
+{ Hardened SDDL (keep in sync with ServiceTamperGuard.HardenedSddl;
+  CI asserts it): owner SYSTEM, deny STOP/DELETE/WRITE_DAC/
+  WRITE_OWNER to Administrators, deny STOP/DELETE to Users, deny
+  WRITE_DAC/WRITE_OWNER to OWNER RIGHTS (revokes the implicit
+  owner grant that let v1.2.3 be bypassed), Administrators keep
+  only query + start -- no CHANGE_CONFIG either. The only way
+  back is TAMPER_RELAX with the master password, verified by the
+  running service, which relaxes both DACLs as SYSTEM. }
+function HardenedSddl: String;
+begin
+  Result := 'O:SYG:SYD:(D;;WPSDWDWO;;;BA)(D;;WPSD;;;BU)' +
+    '(D;;WDWO;;;OW)(A;;GA;;;SY)' +
+    '(A;;CCLCSWRPLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)';
+end;
+
+function RelaxedSddl: String;
+begin
+  Result := 'O:SYG:SYD:(A;;GA;;;SY)' +
+    '(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)' +
+    '(A;;LCSWLOCRRC;;;IU)';
+end;
+
 procedure SetTamperGuardPause(const Paused: Boolean);
 var
   FlagPath: String;
 begin
+  { Legacy only: <=1.2.3 watchdogs honour this flag; v1.2.4 pause
+    is in-memory in the service because a flag file in an
+    admin-writable folder could be forged by force-uninstall
+    tools. Writing it during upgrade keeps the old watchdog from
+    restarting services setup is stopping; new code ignores it. }
   FlagPath := ExpandConstant(
     '{commonappdata}\SecureAppLocker\tamper-guard.pause');
   if Paused then
@@ -284,28 +307,109 @@ begin
     DeleteFile(FlagPath);
 end;
 
+function ServiceDaclIsHardened(const Name: String): Boolean;
+var
+  TmpFile: String;
+  ResultCode, I: Integer;
+  Lines: TArrayOfString;
+  Output: String;
+begin
+  Result := False;
+  Output := '';
+  TmpFile := ExpandConstant('{tmp}\sal-sdshow.txt');
+  if Exec(ExpandConstant('{cmd}'),
+          '/C ""' + ScExe + '" sdshow "' + Name + '" > "' +
+          TmpFile + '" 2>&1"',
+          '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and
+     (ResultCode = 0) and LoadStringsFromFile(TmpFile, Lines) then
+  begin
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      Output := Output + Lines[I];
+    Result := (Pos('O:SY', Output) > 0) and
+              (Pos('(D;;WPSDWDWO;;;BA)', Output) > 0);
+  end;
+  DeleteFile(TmpFile);
+end;
+
 procedure RelaxServiceDacl(const Name: String);
 var
   ResultCode: Integer;
 begin
+  { Works only pre-1.2.4 (admins held WRITE_DAC) or after an
+    authenticated TAMPER_RELAX. On a hardened service this fails
+    harmlessly -- that is the point. }
   if ServiceExists(Name) then
-    RunTool(ScExe, 'sdset "' + Name + '" ' +
-      'D:(A;;GA;;;SY)' +
-      '(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)' +
-      '(A;;LCSWLOCRRC;;;IU)', ResultCode);
+    RunTool(ScExe, 'sdset "' + Name + '" ' + RelaxedSddl, ResultCode);
 end;
 
 procedure ApplyServiceDacl(const Name: String);
 var
   ResultCode: Integer;
 begin
-  if (not RunTool(ScExe, 'sdset "' + Name + '" ' +
-      'D:(D;;WPSD;;;BA)(D;;WPSD;;;BU)' +
-      '(A;;GA;;;SY)' +
-      '(A;;CCDCLCSWRPDTLOCRSDRCWDWO;;;BA)' +
-      '(A;;LCSWLOCRRC;;;IU)', ResultCode)) or (ResultCode <> 0) then
-    Log('Applying tamper-resistant DACL to service ' + Name +
+  if (not RunTool(ScExe, 'sdset "' + Name + '" ' + HardenedSddl,
+        ResultCode)) or (ResultCode <> 0) then
+  begin
+    Log('Applying hardened DACL to service ' + Name +
         ' exited with ' + IntToStr(ResultCode));
+    ServicesFailed := True;
+    Exit;
+  end;
+  { Readback: sdset success is not proof the DACL stuck. Fail
+    loudly (ServicesFailed) instead of silently shipping the
+    v1.2.4 situation again. }
+  if not ServiceDaclIsHardened(Name) then
+  begin
+    Log('Hardened DACL readback FAILED for service ' + Name);
+    ServicesFailed := True;
+  end
+  else
+    Log('Hardened DACL verified for service ' + Name);
+end;
+
+{ Ask the running service to relax tamper protection after
+  verifying the master password / recovery code. Uses the
+  installed service binary as the pipe client. }
+function RequestTamperRelax(const Password: String): Boolean;
+var
+  TmpFile: String;
+  ResultCode: Integer;
+begin
+  Result := False;
+  TmpFile := ExpandConstant('{tmp}\sal-relax-pw.txt');
+  if not SaveStringToFile(TmpFile, Password, False) then Exit;
+  if Exec(ExpandConstant('{app}\{#ServiceExe}'),
+          '--request-tamper-relax "' + TmpFile + '"', '',
+          SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := ResultCode = 0;
+  DeleteFile(TmpFile);
+  Log('Tamper relax request result: ' + IntToStr(Ord(Result)));
+end;
+
+{ Deny delete on the install folder for Administrators/Users so
+  force-uninstall file deletion fails casually; relaxed by setup
+  after authentication (or directly on pre-1.2.4 installs, where
+  admins own the files anyway). An admin can take ownership --
+  honest limit, this only raises the bar. }
+procedure ApplyAppFolderDeleteDeny(const Apply: Boolean);
+var
+  ResultCode: Integer;
+  AppDir: String;
+begin
+  AppDir := ExpandConstant('{app}');
+  if Apply then
+  begin
+    RunTool(ExpandConstant('{sys}\icacls.exe'),
+      '"' + AppDir + '" /deny "*S-1-5-32-544:(OI)(CI)(DE,DC)" ' +
+      '"*S-1-5-32-545:(OI)(CI)(DE,DC)" /T /C /Q', ResultCode);
+    Log('App folder delete-deny apply exit ' + IntToStr(ResultCode));
+  end
+  else
+  begin
+    RunTool(ExpandConstant('{sys}\icacls.exe'),
+      '"' + AppDir + '" /remove:d "*S-1-5-32-544" ' +
+      '"*S-1-5-32-545" /T /C /Q', ResultCode);
+    Log('App folder delete-deny remove exit ' + IntToStr(ResultCode));
+  end;
 end;
 
 { Stop a service and wait (up to ~30 s) for it to actually stop, so its
@@ -445,6 +549,9 @@ begin
         ' failed, sc exit code ' + IntToStr(ResultCode));
     ServicesFailed := True;
   end;
+  { Harden BEFORE start so there is no window where the running
+    service can be stopped/deleted by an admin tool. }
+  ApplyServiceDacl(Name);
   if not RunTool(ScExe, 'start "' + Name + '"', ResultCode) then
   begin
     Log('Could not launch sc.exe to start service ' + Name);
@@ -467,11 +574,7 @@ begin
     begin
       Log('Service ' + Name + ' did not reach RUNNING state');
       ServicesFailed := True;
-    end
-    else
-      { Running: deny stop/delete to admins/users so generic
-        force-uninstall tools cannot remove it casually. }
-      ApplyServiceDacl(Name);
+    end;
   end;
 end;
 
@@ -1047,36 +1150,125 @@ end;
 
 { ---------- install / upgrade sequencing ---------- }
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function PromptForMasterPassword(const Caption: String): String;
+var
+  Form: TSetupForm;
+  Label1: TNewStaticText;
+  PasswordEdit: TPasswordEdit;
+  OKButton, CancelButton: TNewButton;
 begin
   Result := '';
-  { Pause the mutual watchdog so it does not restart services
-    setup is about to stop for upgrade. Removed post-install;
-    a stale flag is ignored by the guard after 30 minutes. }
-  SetTamperGuardPause(True);
-  { Upgrade path: stop both services before any file is replaced, so
-    running binaries are never locked. RemoteAgent first (it depends
-    on the main service's command pipe), then the watchdog. }
-  if not StopServiceAndWait(AgentServiceName) then
-    Result := 'The AppLock by Biplop Remote Agent service did not stop. ' +
-              'Stop it manually (services.msc) and run setup again.';
-  if (Result = '') and (not StopServiceAndWait(ServiceName)) then
-    Result := 'The AppLock by Biplop service did not stop. ' +
-              'Stop it manually (services.msc) and run setup again.';
+  Form := CreateCustomForm(ScaleX(360), ScaleY(130), False, False);
+  try
+    Form.Caption := Caption;
+    Label1 := TNewStaticText.Create(Form);
+    Label1.Parent := Form;
+    Label1.Left := ScaleX(16);
+    Label1.Top := ScaleY(16);
+    Label1.Width := ScaleX(328);
+    Label1.WordWrap := True;
+    Label1.Caption := 'Enter the AppLock by Biplop master password or recovery code:';
+    PasswordEdit := TPasswordEdit.Create(Form);
+    PasswordEdit.Parent := Form;
+    PasswordEdit.Left := ScaleX(16);
+    PasswordEdit.Top := ScaleY(52);
+    PasswordEdit.Width := ScaleX(328);
+    OKButton := TNewButton.Create(Form);
+    OKButton.Parent := Form;
+    OKButton.Left := ScaleX(176);
+    OKButton.Top := ScaleY(92);
+    OKButton.Width := ScaleX(80);
+    OKButton.Caption := 'Continue';
+    OKButton.ModalResult := mrOk;
+    OKButton.Default := True;
+    CancelButton := TNewButton.Create(Form);
+    CancelButton.Parent := Form;
+    CancelButton.Left := ScaleX(264);
+    CancelButton.Top := ScaleY(92);
+    CancelButton.Width := ScaleX(80);
+    CancelButton.Caption := 'Cancel';
+    CancelButton.ModalResult := mrCancel;
+    Form.ActiveControl := PasswordEdit;
+    if Form.ShowModal() = mrOk then
+      Result := PasswordEdit.Text;
+  finally
+    Form.Free();
+  end;
+end;
+
+function TryStopBothServices: Boolean;
+begin
+  Result := StopServiceAndWait(AgentServiceName) and
+            StopServiceAndWait(ServiceName);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Password: String;
+  Attempt, ResultCode: Integer;
+  Relaxed: Boolean;
+begin
+  Result := '';
+  if ServiceExists(ServiceName) or ServiceExists(AgentServiceName) then
+  begin
+    { Upgrade/repair. Pre-1.2.4 services can be relaxed directly
+      (admins held WRITE_DAC -- the v1.2.4 bypass). Hardened
+      1.2.4+ services cannot: setup must authenticate with the
+      master password and the running service relaxes its own
+      DACLs. That is deliberate -- a fake "upgrade" by a
+      force-uninstall tool must not work either. }
+    SetTamperGuardPause(True);
+    if not TryStopBothServices then
+    begin
+      { Ensure the main service is up so it can verify the
+        password over the pipe (admins keep SERVICE_START). }
+      RunTool(ScExe, 'start "' + ServiceName + '"', ResultCode);
+      WaitForServiceRunning(ServiceName);
+      Relaxed := False;
+      Password := ExpandConstant('{param:MASTERPASSWORD|}');
+      if Password <> '' then
+        Relaxed := RequestTamperRelax(Password)
+      else if not WizardSilent then
+      begin
+        for Attempt := 1 to 3 do
+        begin
+          Password := PromptForMasterPassword(
+            'AppLock by Biplop Upgrade');
+          if Password = '' then
+            Break;
+          if RequestTamperRelax(Password) then
+          begin
+            Relaxed := True;
+            Break;
+          end;
+          MsgBox('Wrong master password or recovery code, or the ' +
+            'service could not be reached.', mbError, MB_OK);
+        end;
+      end;
+      if Relaxed then
+        TryStopBothServices;
+    end;
+    if not (ServiceIsStopped(AgentServiceName) and
+            ServiceIsStopped(ServiceName)) then
+    begin
+      Result := 'The AppLock by Biplop services could not be ' +
+        'stopped. Upgrading requires the master password ' +
+        '(silent setup: pass /MASTERPASSWORD=<master password>).';
+      Exit;
+    end;
+    { Authenticated (or pre-1.2.4): files may be replaced now. }
+    ApplyAppFolderDeleteDeny(False);
+  end;
   if Result = '' then
   begin
-    { Tray/UI and Manager hold files under the app folder open; CloseApplications
-      asks nicely first, this is the backstop for the tray companion
-      (which has no main window to close). Services are already stopped,
-      so killing the UI here cannot trigger lockdown mode. }
     if not KillProcess('SecureAppLocker.UI.exe') then
       Result := 'The AppLock by Biplop tray companion could not be ' +
-                'closed. End SecureAppLocker.UI.exe in Task Manager ' +
-                'and run setup again.';
+        'closed. End SecureAppLocker.UI.exe in Task Manager ' +
+        'and run setup again.';
     if (Result = '') and
        (not KillProcess('SecureAppLocker.Manager.exe')) then
       Result := 'The AppLock by Biplop Manager could not be closed. ' +
-                'Close it and run setup again.';
+        'Close it and run setup again.';
   end;
 end;
 
@@ -1160,6 +1352,7 @@ begin
     end;
     { Services configured and DACL-hardened; watchdog live again. }
     SetTamperGuardPause(False);
+    ApplyAppFolderDeleteDeny(True);
   end;
 end;
 
@@ -1188,26 +1381,23 @@ end;
 
 function InitializeUninstall(): Boolean;
 var
-  Form: TSetupForm;
-  Label1: TNewStaticText;
-  PasswordEdit: TPasswordEdit;
-  OKButton, CancelButton: TNewButton;
   Password: String;
   Attempt: Integer;
 begin
   Result := False;
+  VerifiedUninstallPassword := '';
   Password := ExpandConstant('{param:UNINSTALLPASSWORD|}');
   if Password <> '' then
   begin
     Result := VerifyUninstallPassword(Password);
-    if not Result then
+    if Result then
+      VerifiedUninstallPassword := Password
+    else
       Log('Uninstall blocked: wrong master password or recovery code (silent).');
     Exit;
   end;
   if UninstallSilent then
   begin
-    { No password supplied: only allow if none is set (helper
-      returns success for empty password only in that case). }
     Result := VerifyUninstallPassword('');
     if not Result then
       Log('Silent uninstall blocked: pass /UNINSTALLPASSWORD=<master password>.');
@@ -1215,44 +1405,12 @@ begin
   end;
   for Attempt := 1 to 3 do
   begin
-    Form := CreateCustomForm(ScaleX(360), ScaleY(130), False, False);
-    try
-      Form.Caption := 'AppLock by Biplop Uninstall';
-      Label1 := TNewStaticText.Create(Form);
-      Label1.Parent := Form;
-      Label1.Left := ScaleX(16);
-      Label1.Top := ScaleY(16);
-      Label1.Width := ScaleX(328);
-      Label1.WordWrap := True;
-      Label1.Caption := 'Enter the AppLock by Biplop master password or recovery code to uninstall:';
-      PasswordEdit := TPasswordEdit.Create(Form);
-      PasswordEdit.Parent := Form;
-      PasswordEdit.Left := ScaleX(16);
-      PasswordEdit.Top := ScaleY(52);
-      PasswordEdit.Width := ScaleX(328);
-      OKButton := TNewButton.Create(Form);
-      OKButton.Parent := Form;
-      OKButton.Left := ScaleX(176);
-      OKButton.Top := ScaleY(92);
-      OKButton.Width := ScaleX(80);
-      OKButton.Caption := 'Uninstall';
-      OKButton.ModalResult := mrOk;
-      OKButton.Default := True;
-      CancelButton := TNewButton.Create(Form);
-      CancelButton.Parent := Form;
-      CancelButton.Left := ScaleX(264);
-      CancelButton.Top := ScaleY(92);
-      CancelButton.Width := ScaleX(80);
-      CancelButton.Caption := 'Cancel';
-      CancelButton.ModalResult := mrCancel;
-      Form.ActiveControl := PasswordEdit;
-      if Form.ShowModal() <> mrOk then Exit;
-      Password := PasswordEdit.Text;
-    finally
-      Form.Free();
-    end;
+    Password := PromptForMasterPassword(
+      'AppLock by Biplop Uninstall');
+    if Password = '' then Exit;
     if VerifyUninstallPassword(Password) then
     begin
+      VerifiedUninstallPassword := Password;
       Result := True;
       Exit;
     end;
@@ -1273,6 +1431,13 @@ begin
       Only now pause the watchdog and relax DACLs (inside
       StopServiceAndWait) so legitimate removal can proceed. }
     SetTamperGuardPause(True);
+    { Hardened services: only the running service can relax its
+      DACL, after verifying the password InitializeUninstall
+      already checked. Pre-1.2.4: direct relax in
+      StopServiceAndWait still works as fallback. }
+    if VerifiedUninstallPassword <> '' then
+      RequestTamperRelax(VerifiedUninstallPassword);
+    ApplyAppFolderDeleteDeny(False);
     StopServiceAndWait(AgentServiceName);
     StopServiceAndWait(ServiceName);
     if not KillProcess('SecureAppLocker.UI.exe') then

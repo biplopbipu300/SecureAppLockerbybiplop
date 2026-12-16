@@ -61,7 +61,8 @@ public sealed class AgentWorker : BackgroundService
             "AppLock by Biplop Service",
             serviceExe,
             msg => _logger.LogWarning("{Message}", msg),
-            stoppingToken), stoppingToken);
+            stoppingToken,
+            ServiceTamperGuard.AgentServiceName), stoppingToken);
 
         int backoffSeconds = 2;
         while (!stoppingToken.IsCancellationRequested)
