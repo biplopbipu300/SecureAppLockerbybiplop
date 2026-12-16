@@ -26,6 +26,9 @@ jobs:
       uses: actions/setup-dotnet@v5
       with:
         dotnet-version: 10.0.x
+    - name: Pipe integration test
+      shell: pwsh
+      run: ./tests/run-pipe-integration.ps1
 
     # Binary icon/logo assets are not stored in git; generate them first.
     - name: Setup Python
