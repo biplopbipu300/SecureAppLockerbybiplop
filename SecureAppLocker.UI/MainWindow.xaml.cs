@@ -167,7 +167,7 @@ namespace SecureAppLocker.UI
 
 		private void ApplyLocalization()
 		{
-			this.Title = LocalizationManager.T("Prompt.WindowTitle", "SecureAppLocker");
+			this.Title = LocalizationManager.T("Prompt.WindowTitle", "AppLock by Biplop");
 			PromptTitleText.Text = LocalizationManager.T("Prompt.Title", "First, verify the master password.");
 			PasswordLabelText.Text = LocalizationManager.T("Prompt.PasswordLabel", "Password");
 			CapsLockWarningText.Text = LocalizationManager.T("Prompt.CapsLockOn", "Caps Lock is on");
@@ -523,9 +523,25 @@ namespace SecureAppLocker.UI
 				await client.ConnectAsync(2000, cancellationToken);
 
 				// The master password rides this pipe: refuse to send
-				// it to a squatter on the pipe name.
-				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+				// it to a squatter on the pipe name. Log the reason:
+				// silent guard failures made local unlock
+				// undiagnosable ("Error contacting Service").
+				if (!PipeServerGuard.IsExpectedServer(client, out string guardReason,
+						"SecureAppLocker.Service.exe"))
+				{
+					try
+					{
+						string dir = System.IO.Path.Combine(
+							Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+							"SecureAppLocker");
+						System.IO.Directory.CreateDirectory(dir);
+						System.IO.File.AppendAllText(
+							System.IO.Path.Combine(dir, "ui_crash.log"),
+							$"[{DateTime.Now}] Pipe guard rejected service: {guardReason}\n");
+					}
+					catch { }
 					return null;
+				}
 
 				using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 				timeout.CancelAfter(TimeSpan.FromSeconds(15));
@@ -622,6 +638,18 @@ namespace SecureAppLocker.UI
 				{
 					Text = LocalizationManager.F("Prompt.IncorrectPasswordRemaining", "Incorrect password ({0} left).", remainingAttempts),
 					Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Red),
+					TextWrapping = TextWrapping.Wrap
+				};
+				_isVerifying = false;
+				FocusPasswordInput();
+			}
+			else if (response == "BUSY")
+			{
+				SetInputsLocked(false);
+				PasswordInput.Header = new Microsoft.UI.Xaml.Controls.TextBlock
+				{
+					Text = LocalizationManager.T("Prompt.ServiceBusy", "Service is busy, try again in a moment."),
+					Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Orange),
 					TextWrapping = TextWrapping.Wrap
 				};
 				_isVerifying = false;

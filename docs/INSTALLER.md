@@ -1,13 +1,15 @@
-# SecureAppLocker Windows installer
+# AppLock by Biplop Windows installer
 
-One Inno Setup 6 script — `installer/SecureAppLocker.iss` —
-produces `SecureAppLocker-Setup-<version>.exe` containing the four
-Windows components from the CI publish output. Status: implemented for 1.0.0. CI builds #9–#13 failed on an Inno
-preprocessor error in this script (a line starting with `#13#10`);
-that line is fixed, and the first green installer build (#14) plus
-the clean-VM checklist below / docs/PRODUCTION-CHECKLIST.md are the
-remaining verification. Do not ship an installer that has not passed
-that checklist.
+One Inno Setup script (**Inno Setup 6.6 or newer** required to
+build) — `installer/SecureAppLocker.iss` — produces
+`SecureAppLocker-Setup-<version>.exe` (e.g.
+`SecureAppLocker-Setup-1.2.0.exe`; the file/script names keep the
+legacy SecureAppLocker name) containing the four Windows components
+from the CI publish output. AppLock by Biplop was formerly
+SecureAppLocker and is based on the original project by Osman Onur
+Koç (MIT). Status: implemented; the clean-VM checklist below /
+docs/PRODUCTION-CHECKLIST.md remain the verification gate. Do not
+ship an installer that has not passed that checklist.
 
 ## What it installs
 
@@ -18,7 +20,7 @@ that checklist.
 | Manager | `...\Manager\` | Start Menu shortcut (+ optional desktop shortcut task); runs elevated (`requireAdministrator` manifest) |
 | UI companion | `...\UI\` | Tray + password prompt + Ctrl+Alt+L; autostart for **all users** via `HKLM\...\Run\SecureAppLockerUI` |
 | Data | `%ProgramData%\SecureAppLocker\` | `config.dat`, `lockout.dat`, `remote-agent.json`, audit logs. ACL: **SYSTEM + Administrators full control, nobody else** |
-| Context menu | Explorer, `.exe` files | "Run via SecureAppLocker" → `SecureAppLocker.UI.exe --trusted-run "%1"` (the UI already implements Trusted Run; installer only registers the verb under `HKLM\Software\Classes\exefile\shell`) |
+| Context menu | Explorer, `.exe` files | "Run via AppLock by Biplop" → `SecureAppLocker.UI.exe --trusted-run "%1"` (the UI already implements Trusted Run; installer only registers the verb under `HKLM\Software\Classes\exefile\shell`) |
 
 Decisions worth knowing:
 
@@ -42,54 +44,55 @@ Decisions worth knowing:
   replaces files, re-points existing services with `sc config`
   (handles already-exists), reapplies ACLs, restarts services.
   `%ProgramData%` config and pairing are preserved.
-- **Uninstall** stops + deletes both services, kills UI/Manager,
-  removes autostart/shortcuts/context menu, then asks whether to also
+- **Uninstall** requires administrator **and the PC's master
+  password**, then stops + deletes both services, kills UI/Manager,
+  removes autostart/shortcuts/context menu, and asks whether to also
   delete `%ProgramData%\SecureAppLocker` (default **No**; silent:
   `/PURGE` to delete, otherwise kept).
-- **No uninstall password — on purpose.** There is no safe mechanism
-  to check one yet: the master password exists only as a PBKDF2 hash
-  in `config.dat`, and an installer-side check would need a trusted
-  verifier (the service) plus lockout parity, or it becomes a weaker
-  second password oracle. Faking it with a stored hash comparison in
-  the uninstaller would be security theatre. Uninstall already
-  requires administrator. Future work: uninstaller asks the running
-  service to `VERIFY_MASTER` (with lockout) before proceeding, with a
-  recovery-code path for forgotten passwords. Note this corrects the
-  upstream README's claim of an uninstall password — this build does
-  not have one.
+- **Uninstall password.** The uninstaller checks the entered master
+  password against the stored PBKDF2 hash (limited attempts — after
+  repeated failures the uninstall is blocked), so a standard user
+  who somehow gets an admin prompt still cannot remove protection
+  without the master password. Silent uninstall passes it as
+  `/UNINSTALLPASSWORD=<master password>` (see below). Honest limit:
+  a Windows administrator can still delete the files/services
+  manually — this raises the bar, it is not tamper-proof against
+  admins.
 
-## Enrollment during install
+## Pairing: after install, in Manager (silent pre-enrollment optional)
 
-Pairing is the same one-time-code flow as Manager → Protection →
-Remote Access (code from the web app, 10-minute expiry, single use).
-The installer just pre-writes `%ProgramData%\SecureAppLocker\remote-agent.json`
-(`relayUrl` + `pairingCode` + `deviceName`, camelCase as Manager/agent
-expect) before starting RemoteAgent, which redeems it on first start
-and clears the code. A relay URL alone never overwrites an existing
+The installer has **no pairing page**. After installing, pair the PC
+in Manager → Protection → Remote Access with a one-time code from
+the web app (10-minute expiry, single use) and the relay address.
+
+For silent deployment only, setup can still pre-enroll: with
+`/ENROLL=` + `/RELAYURL=` it pre-writes
+`%ProgramData%\SecureAppLocker\remote-agent.json` (`relayUrl` +
+`pairingCode` + `deviceName`, camelCase as Manager/agent expect)
+before starting RemoteAgent, which redeems it on first start and
+clears the code. A relay URL alone never overwrites an existing
 enrollment (that would unpair a working PC); supplying a fresh code
 intentionally re-pairs.
-
-Interactive: optional wizard page after the tasks page (relay address +
-masked pairing-code field; both blank = pair later in Manager).
 
 Silent deployment (admin shell / deployment tool):
 
 ```bat
-SecureAppLocker-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+SecureAppLocker-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
     /RELAYURL=https://relay.example.com /ENROLL=<one-time-pairing-code>
 ```
 
-Plain silent install without pairing:
+Plain silent install without pairing (pair later in Manager):
 
 ```bat
-SecureAppLocker-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+SecureAppLocker-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ```
 
-Silent uninstall (keep data / purge data):
+Silent uninstall requires the master password via
+`/UNINSTALLPASSWORD=` (keep data / purge data):
 
 ```bat
-"C:\Program Files\SecureAppLocker\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-"C:\Program Files\SecureAppLocker\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /PURGE
+"C:\Program Files\SecureAppLocker\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UNINSTALLPASSWORD=<master password>
+"C:\Program Files\SecureAppLocker\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UNINSTALLPASSWORD=<master password> /PURGE
 ```
 
 The pairing code is never written to the setup log by the script.
@@ -100,8 +103,8 @@ immediately before deploying, one code per PC.
 
 ## Building the installer
 
-Prerequisites: the four publish folders and generated icons, exactly
-as CI produces them:
+Prerequisites: **Inno Setup 6.6 or newer**, the four publish
+folders and generated icons, exactly as CI produces them:
 
 ```powershell
 python scripts\generate-icons.py
@@ -110,8 +113,8 @@ dotnet publish SecureAppLocker.Service\SecureAppLocker.Service.csproj       -c R
 dotnet publish SecureAppLocker.Manager\SecureAppLocker.Manager.csproj       -c Release -r win-x64 --self-contained true --no-restore -o .\publish\Manager
 dotnet publish SecureAppLocker.UI\SecureAppLocker.UI.csproj                 -c Release -r win-x64 --self-contained true --no-restore -o .\publish\UI
 dotnet publish SecureAppLocker.RemoteAgent\SecureAppLocker.RemoteAgent.csproj -c Release -r win-x64 --self-contained true --no-restore -o .\publish\RemoteAgent
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=1.0.0 installer\SecureAppLocker.iss
-# -> installer\Output\SecureAppLocker-Setup-1.0.0.exe
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=1.2.0 installer\SecureAppLocker.iss
+# -> installer\Output\SecureAppLocker-Setup-1.2.0.exe
 ```
 
 Optional defines: `/DPublishDir=<path>` (default `..\publish` relative
@@ -122,11 +125,10 @@ to `installer\`), `/DOutputDir=<path>` (default `installer\Output`).
 Assumption, stated plainly: Inno Setup is **not guaranteed** to be
 preinstalled on the `windows-latest` image (it has come and gone across
 image versions), so the workflow installs it with Chocolatey only if
-ISCC is missing. Reference YAML for the installer step in
-`.github/workflows/build.yml` (added via the GitHub web UI; keep the
-workflow and this doc in sync — as of the 1.0.0 docs pass the local
-workflow copy had no installer step and its `version_tag` default was
-still `v0.1.0`, both for the integrator to reconcile):
+ISCC is missing — and the installed version must be **6.6 or newer**.
+Reference YAML for the installer step in
+`.github/workflows/build.yml` (keep the workflow and this doc in
+sync):
 
 ```yaml
     - name: Build Installer (Inno Setup)
@@ -137,7 +139,7 @@ still `v0.1.0`, both for the integrator to reconcile):
           choco install innosetup -y --no-progress
         }
         $version = "${{ github.event.inputs.version_tag }}"
-        if ([string]::IsNullOrEmpty($version)) { $version = "v1.0.0" }
+        if ([string]::IsNullOrEmpty($version)) { $version = "v1.2.0" }
         $version = $version.TrimStart('v')
         & $iscc "/DMyAppVersion=$version" installer\SecureAppLocker.iss
         if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
@@ -210,9 +212,10 @@ a cert exists.
 
 On a clean Windows 10/11 x64 VM (snapshot first), as admin:
 
-1. **Install:** run setup interactively → wizard is modern/branded,
-   no directory page, optional desktop-shortcut task, enrollment page
-   can be left blank. Finish with "Open Manager" checked.
+1. **Install:** run setup interactively → wizard is modern/branded
+   (AppLock by Biplop), no directory page, no pairing page, optional
+   desktop-shortcut task. Finish with "Open Manager" checked; pair
+   later in Manager → Protection → Remote Access.
 2. **Services:** `sc.exe qc SecureAppLockerService` and
    `sc.exe qc SecureAppLockerRemoteAgent` → `AUTO_START`,
    `LocalSystem`, correct `C:\Program Files\SecureAppLocker\...` paths;
@@ -225,7 +228,7 @@ On a clean Windows 10/11 x64 VM (snapshot first), as admin:
 5. **Protect + hotkey:** protect Notepad, enable protection, launch
    Notepad → prompt; unlock; press Ctrl+Alt+L; relaunch → prompt again.
    Tray icon present; tray → Open Manager works from the installed
-   subfolder layout; right-click an `.exe` → "Run via SecureAppLocker"
+   subfolder layout; right-click an `.exe` → "Run via AppLock by Biplop"
    prompts and grants one-time run.
 6. **Pair:** generate a code in the web app; pair via Manager card
    (or reinstall silent with `/ENROLL` + `/RELAYURL` on a second VM);
@@ -239,8 +242,11 @@ On a clean Windows 10/11 x64 VM (snapshot first), as admin:
    protected-apps list preserved, no duplicate services/shortcuts.
 9. **Silent:** fresh VM, silent install with `/ENROLL`/`/RELAYURL` →
    no UI, services running, device pairs itself; silent uninstall
-   without `/PURGE` keeps `%ProgramData%`, with `/PURGE` removes it.
-10. **Uninstall:** interactive uninstall → services gone
+   with `/UNINSTALLPASSWORD=` (wrong password blocked) without
+   `/PURGE` keeps `%ProgramData%`, with `/PURGE` removes it.
+10. **Uninstall:** interactive uninstall asks for the master
+   password (wrong password blocked, then Cancel) → with the correct
+   password, services gone
     (`sc.exe query` fails), autostart value + context menu + shortcuts
     removed, prompt offers data deletion (default No); reinstall
     after keeping data → settings/pairing restored.
@@ -250,7 +256,8 @@ On a clean Windows 10/11 x64 VM (snapshot first), as admin:
 
 ## Known limitations / future work
 
-- Uninstall password: future, service-verified (see above).
+- Uninstall requires the master password (see above); a Windows
+  administrator can still remove files/services manually.
 - No code signing yet → SmartScreen warning.
 - x64 only; no ARM64 installer.
 - Enrollment code on the command line is briefly visible to local

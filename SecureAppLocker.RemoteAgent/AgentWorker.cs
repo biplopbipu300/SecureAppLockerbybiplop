@@ -705,12 +705,12 @@ public sealed class AgentWorker : BackgroundService
             {
                 case CommandTypes.Lock:
                 {
-                    string? reply = await SendPipeAsync("REMOTE_LOCK_NOW");
+                    string? reply = await SendPipeAsync("REMOTE_LOCK_NOW", timeoutSeconds: 12);
                     return reply == "SUCCESS"
                         ? new CommandResult
                         {
                             CommandId = envelope.Id, Success = true, Code = "ok",
-                            Message = "Locked.", Status = await QueryStatusAsync(default),
+                            Message = "Locked.", Status = await QueryStatusAsync(new CancellationTokenSource(TimeSpan.FromSeconds(2)).Token),
                         }
                         : Fail("service_unavailable", "Local service did not confirm the lock.");
                 }
@@ -727,8 +727,14 @@ public sealed class AgentWorker : BackgroundService
                         return Fail("invalid_password", "Invalid master password.");
 
                     int minutes = Math.Clamp(envelope.Minutes, 1, 240);
+                    // Budget: relay times out at 20s, so the pipe
+                    // call gets 12s and the follow-up status query
+                    // 2s; previously 10s + 10s could exceed the relay
+                    // deadline even on success ("cannot reach
+                    // service" after the unlock was applied).
                     string? reply = await SendPipeAsync(
-                        $"{(isPause ? "REMOTE_PAUSE" : "REMOTE_UNLOCK")}|{minutes}|{envelope.Password}");
+                        $"{(isPause ? "REMOTE_PAUSE" : "REMOTE_UNLOCK")}|{minutes}|{envelope.Password}",
+                        timeoutSeconds: 12);
                     envelope.Password = null;
 
                     if (reply == "SUCCESS")
@@ -739,7 +745,7 @@ public sealed class AgentWorker : BackgroundService
                             Message = isPause
                                 ? $"Paused for {minutes} minutes."
                                 : $"Unlocked for {minutes} minutes.",
-                            Status = await QueryStatusAsync(default),
+                            Status = await QueryStatusAsync(new CancellationTokenSource(TimeSpan.FromSeconds(2)).Token),
                         };
                     }
                     if (reply != null && reply.StartsWith("LOCKED_OUT|", StringComparison.Ordinal))
@@ -754,6 +760,12 @@ public sealed class AgentWorker : BackgroundService
                     }
                     if (reply != null && reply.StartsWith("INVALID", StringComparison.Ordinal))
                         return Fail("invalid_password", "Invalid master password.");
+                    if (reply == "BUSY")
+                        return Fail("service_unavailable",
+                            "Local service is busy verifying another attempt; try again in a moment.");
+                    if (reply == "ERROR")
+                        return Fail("service_unavailable",
+                            "Local service rejected the command (agent/service mismatch).");
                     return Fail("service_unavailable", "Local service did not respond.");
                 }
                 case CommandTypes.Status:
@@ -836,10 +848,10 @@ public sealed class AgentWorker : BackgroundService
     }
 
     private static async Task<string?> SendPipeAsync(
-        string request, CancellationToken ct = default)
+        string request, CancellationToken ct = default, int timeoutSeconds = 10)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
         using var client = new NamedPipeClientStream(
             ".", "SecureAppLocker_CommandPipe",
             PipeDirection.InOut, PipeOptions.Asynchronous,
@@ -847,9 +859,10 @@ public sealed class AgentWorker : BackgroundService
         await client.ConnectAsync(3000, timeout.Token);
         // The unlock password rides this pipe: never send it to a
         // squatter on the pipe name.
-        if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+        if (!PipeServerGuard.IsExpectedServer(client, out string guardReason,
+                "SecureAppLocker.Service.exe"))
             throw new InvalidOperationException(
-                "Command pipe server is not the SecureAppLocker service.");
+                $"Command pipe server is not the AppLock by Biplop service: {guardReason}");
         return await PipeLineClient.SendAsync(client, request, timeout.Token);
     }
 }

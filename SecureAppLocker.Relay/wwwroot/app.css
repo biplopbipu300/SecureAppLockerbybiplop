@@ -1,20 +1,22 @@
-/* SecureAppLocker Remote — clean, fast, mobile-first.
-   System fonts, no framework, dark/light via prefers-color-scheme. */
+/* AppLock by Biplop Remote — clean, fast, mobile-first.
+   System fonts, no framework, dark/light via prefers-color-scheme.
+   Brand palette: violet #6D28D9 -> rose #BE185D (dark accents
+   #C4B5FD / #F9A8D4); neutrals carry a violet tint. */
 :root {
-  --bg: #f6f7fb; --surface: #ffffff; --surface-2: #eef0f7;
-  --text: #14161f; --muted: #5b6070; --border: #e2e5f0;
-  --accent: #4f46e5; --accent-2: #0d9488; --on-accent: #ffffff;
+  --bg: #faf7ff; --surface: #ffffff; --surface-2: #f3efff;
+  --text: #211233; --muted: #5b4a6e; --border: #e3d8f5;
+  --accent: #6d28d9; --accent-2: #be185d; --on-accent: #ffffff;
   --danger: #b91c1c; --on-danger: #ffffff;
   --ok: #047857; --warn: #b45309;
-  --radius: 16px; --shadow: 0 8px 30px rgba(20, 22, 31, .08);
+  --radius: 16px; --shadow: 0 8px 30px rgba(59, 7, 100, .10);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0d0f16; --surface: #171a26; --surface-2: #1f2334;
-    --text: #f2f3f8; --muted: #9aa0b4; --border: #262b40;
-    --accent: #818cf8; --accent-2: #2dd4bf; --on-accent: #10121c;
-    --danger: #f87171; --on-danger: #1c0a0a;
-    --ok: #34d399; --warn: #fbbf24;
+    --bg: #140a24; --surface: #1f1233; --surface-2: #2a1a45;
+    --text: #f5f0ff; --muted: #c9b8e8; --border: #3b2560;
+    --accent: #c4b5fd; --accent-2: #f9a8d4; --on-accent: #2e1065;
+    --danger: #fca5a5; --on-danger: #450a0a;
+    --ok: #6ee7b7; --warn: #fcd34d;
     --shadow: 0 8px 30px rgba(0, 0, 0, .35);
   }
 }
@@ -171,7 +173,7 @@ label.check input { width: 22px; height: 22px; min-height: 0; accent-color: var(
 .sheet-backdrop {
   position: fixed; inset: 0; z-index: 20; display: flex;
   align-items: flex-end; justify-content: center;
-  background: rgba(8, 10, 18, .55); backdrop-filter: blur(4px);
+  background: rgba(20, 10, 36, .55); backdrop-filter: blur(4px);
 }
 .sheet {
   background: var(--surface); width: 100%; max-width: 480px;

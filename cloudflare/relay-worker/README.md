@@ -1,4 +1,4 @@
-# SecureAppLocker relay — Cloudflare Workers (free, no card)
+# AppLock by Biplop relay — Cloudflare Workers (free, no card)
 
 The zero-cost relay option: one Worker + one Durable Object
 (SQLite) on the Cloudflare Workers **Free plan**. No server, no

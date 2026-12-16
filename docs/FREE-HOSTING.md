@@ -1,6 +1,7 @@
-# Free + reliable relay hosting
+# AppLock by Biplop — free + reliable relay hosting
 
-Goal: $0/month, always-on, HTTPS, persistent disk, live WebSocket connections.
+Goal for the AppLock by Biplop relay: $0/month, always-on, HTTPS,
+persistent disk, live WebSocket connections.
 
 ## Recommended: Cloudflare Workers (free, no card) — already deployed
 

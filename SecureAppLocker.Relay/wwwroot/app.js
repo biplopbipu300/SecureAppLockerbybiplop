@@ -1,5 +1,5 @@
 "use strict";
-/* SecureAppLocker Remote PWA — vanilla JS, no build step.
+/* AppLock by Biplop Remote PWA — vanilla JS, no build step.
    Works against both relays (same API): live status via WebSocket
    (/api/events/ws, Cloudflare relay) or Server-Sent Events
    (/api/events, ASP.NET relay), with a slow polling fallback;

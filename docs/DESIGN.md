@@ -1,6 +1,7 @@
-# SecureAppLocker (own version) — Hotkey + Remote Web App Design
+# AppLock by Biplop (formerly SecureAppLocker) — Hotkey + Remote Web App Design
 
-Date: 2026-12-12 (status updated for 1.0.0, same day)
+Date: 2026-12-12 (status updated for 1.0.0, same day; rebranded to
+AppLock by Biplop in 1.2.0 — internal names unchanged)
 Base: fork of osmanonurkoc/SecureAppLocker (MIT), C#/.NET 10, WinUI 3,
 NT Service (SYSTEM) + UI companion + Manager, Named Pipe IPC.
 

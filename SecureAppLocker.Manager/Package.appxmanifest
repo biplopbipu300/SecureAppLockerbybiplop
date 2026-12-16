@@ -16,8 +16,8 @@
   <mp:PhoneIdentity PhoneProductId="7fadf1ff-8ea8-440a-9b9b-fa4270b13bc9" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
   <Properties>
-    <DisplayName>SecureAppLocker.Manager</DisplayName>
-    <PublisherDisplayName>Osman</PublisherDisplayName>
+    <DisplayName>AppLock by Biplop Manager</DisplayName>
+    <PublisherDisplayName>Biplop</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 
@@ -35,8 +35,8 @@
       Executable="$targetnametoken$.exe"
       EntryPoint="$targetentrypoint$">
       <uap:VisualElements
-        DisplayName="SecureAppLocker.Manager"
-        Description="SecureAppLocker.Manager"
+        DisplayName="AppLock by Biplop Manager"
+        Description="AppLock by Biplop Manager"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

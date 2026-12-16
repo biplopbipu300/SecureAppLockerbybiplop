@@ -1,6 +1,7 @@
-# SecureAppLocker Relay — deployment
+# AppLock by Biplop Relay — deployment
 
-The relay is the cloud rendezvous between the web app (PWA) and paired
+The AppLock by Biplop relay is the cloud rendezvous between the web
+app (PWA) and paired
 Windows devices. Devices connect **outbound** to it (SignalR over
 WSS); no inbound ports or port forwarding on any PC. The relay holds
 accounts, device registry, presence, and audit — never a device

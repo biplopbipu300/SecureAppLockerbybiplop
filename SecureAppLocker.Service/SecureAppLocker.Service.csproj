@@ -10,11 +10,11 @@
     <ApplicationIcon>icon.ico</ApplicationIcon>
 
     <!-- Metadata & Copyright -->
-    <Company>Osman Onur Koç</Company>
-    <Product>SecureAppLocker Service</Product>
-    <AssemblyTitle>SecureAppLocker Background Service</AssemblyTitle>
-    <Description>Background execution and lock enforcement service for SecureAppLocker</Description>
-    <Copyright>www.osmanonurkoc.com</Copyright>
+    <Company>Biplop</Company>
+    <Product>AppLock by Biplop Service</Product>
+    <AssemblyTitle>AppLock by Biplop Background Service</AssemblyTitle>
+    <Description>Background execution and lock enforcement service for AppLock by Biplop</Description>
+    <Copyright>Biplop. Based on SecureAppLocker by Osman Onur Koç (MIT License).</Copyright>
   </PropertyGroup>
 
   <ItemGroup>

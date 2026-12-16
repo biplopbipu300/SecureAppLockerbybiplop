@@ -10,6 +10,15 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
                 <!-- Other merged dictionaries here -->
             </ResourceDictionary.MergedDictionaries>
+            <!-- AppLock by Biplop brand accent (violet); overrides the
+                 system accent for WinUI controls in this app only. -->
+            <Color x:Key="SystemAccentColor">#6D28D9</Color>
+            <Color x:Key="SystemAccentColorLight1">#8B5CF6</Color>
+            <Color x:Key="SystemAccentColorLight2">#A78BFA</Color>
+            <Color x:Key="SystemAccentColorLight3">#C4B5FD</Color>
+            <Color x:Key="SystemAccentColorDark1">#5B21B6</Color>
+            <Color x:Key="SystemAccentColorDark2">#4C1D95</Color>
+            <Color x:Key="SystemAccentColorDark3">#3B0764</Color>
             <!-- Other app resources here -->
         </ResourceDictionary>
     </Application.Resources>

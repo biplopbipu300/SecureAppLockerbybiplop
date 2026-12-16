@@ -1,9 +1,13 @@
 <Project>
   <PropertyGroup>
-    <Version>1.1.0</Version>
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
-    <FileVersion>1.1.0.0</FileVersion>
-    <InformationalVersion>1.1.0</InformationalVersion>
+    <Version>1.2.0</Version>
+    <AssemblyVersion>1.2.0.0</AssemblyVersion>
+    <FileVersion>1.2.0.0</FileVersion>
+    <InformationalVersion>1.2.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- Central brand metadata; per-project Product/Description override where set. -->
+    <Product>AppLock by Biplop</Product>
+    <Company>Biplop</Company>
+    <Copyright>Biplop. Based on SecureAppLocker by Osman Onur Koç (MIT License).</Copyright>
   </PropertyGroup>
 </Project>

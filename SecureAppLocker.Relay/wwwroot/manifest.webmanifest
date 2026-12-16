@@ -1,12 +1,12 @@
 {
-  "name": "SecureAppLocker Remote",
-  "short_name": "AppLocker",
+  "name": "AppLock by Biplop",
+  "short_name": "AppLock",
   "description": "Lock and unlock your paired Windows devices from anywhere.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0d0f16",
-  "theme_color": "#4f46e5",
+  "background_color": "#140a24",
+  "theme_color": "#6d28d9",
   "icons": [
     {
       "src": "/icon-192.png",

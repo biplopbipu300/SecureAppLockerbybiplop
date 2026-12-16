@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7fb">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0f16">
-<title>SecureAppLocker Remote</title>
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf7ff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#140a24">
+<title>AppLock by Biplop Remote</title>
 <meta name="description" content="Lock and unlock your paired Windows devices from anywhere.">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -15,7 +15,7 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand"><span class="brand-mark" aria-hidden="true"></span>SecureAppLocker</div>
+  <div class="brand"><span class="brand-mark" aria-hidden="true"></span>AppLock by Biplop</div>
   <div class="topbar-actions">
     <button id="installBtn" class="btn btn-ghost" hidden>Install app</button>
     <span id="whoami" class="whoami" hidden></span>
@@ -54,7 +54,7 @@
 
   <!-- Main app -->
   <section id="appView" hidden>
-    <h1 class="visually-hidden">SecureAppLocker Remote</h1>
+    <h1 class="visually-hidden">AppLock by Biplop Remote</h1>
     <nav class="tabs" role="tablist" aria-label="Sections">
       <button class="tab is-active" id="tabbtn-devices" data-tab="devices" role="tab"
               aria-selected="true" aria-controls="tab-devices">Devices</button>
@@ -85,7 +85,7 @@
     <div id="tab-pair" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-pair" hidden>
       <h2>Pair a Windows device</h2>
       <p class="muted">Generate a one-time code, then enter it with this relay's
-        address in SecureAppLocker Manager → Protection → Remote Access on the PC.
+        address in AppLock by Biplop Manager → Protection → Remote Access on the PC.
         Codes expire in 10 minutes and work once. Generating another code does
         not cancel earlier unexpired codes.</p>
       <form id="pairForm" class="card form-card">

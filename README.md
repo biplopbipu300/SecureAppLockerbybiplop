@@ -1,4 +1,8 @@
-# 🔒 SecureAppLocker
+# 🔒 AppLock by Biplop
+
+*Formerly SecureAppLocker — same app, new name and violet → rose
+look. Internal names (services, install/data folders, setup file
+name) are unchanged, so upgrades and existing pairings keep working.*
 
 Lock the Windows apps that matter — locally with a master password and a
 hotkey, and remotely from anywhere with a clean installable web app.
@@ -10,12 +14,16 @@ Cloudflare Workers' free plan, no card required.
 [![Platform](https://img.shields.io/badge/platform-Windows_10%20%7C%2011%20x64-0078D4.svg)]()
 [![Framework](https://img.shields.io/badge/.NET-10.0-512BD4.svg)]()
 [![UI](https://img.shields.io/badge/WinUI-3.0-0078D4.svg)]()
-[![Version](https://img.shields.io/badge/version-1.0.0-brightgreen.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.0-6D28D9.svg)](CHANGELOG.md)
 
-> **Status:** v1.0.0. Local protection, hotkey lock, first-run setup and
-> the Cloudflare relay are built and the relay is deployed; the final
-> production sign-off (installer artifact + clean-VM + end-to-end remote
-> sequence) is tracked in
+> **Status:** v1.2.0 — rebranded to **AppLock by Biplop** (violet
+> `#6D28D9` → rose `#BE185D` palette across icons, Manager/prompt
+> accent, and the web app) on top of the v1.1.0 overhaul (local-unlock
+> pipe fix, Lock force-closes already-open protected programs,
+> password-protected uninstall). Local protection, hotkey lock,
+> first-run setup and the Cloudflare relay are built and the relay is
+> deployed; the final production sign-off (installer artifact +
+> clean-VM + end-to-end remote sequence) is tracked in
 > [docs/PRODUCTION-CHECKLIST.md](docs/PRODUCTION-CHECKLIST.md). Treat
 > that checklist as the go/no-go gate before rolling out to other PCs.
 
@@ -40,7 +48,7 @@ Cloudflare Workers' free plan, no card required.
 - **USB key unlock:** register USB drives as physical keys; while one
   is plugged in prompts are bypassed, unplugging re-locks instantly.
 - **Trusted exceptions & audit log:** parent/child process validation,
-  wildcard rules, "Run via SecureAppLocker" right-click Trusted Run,
+  wildcard rules, "Run via AppLock by Biplop" right-click Trusted Run,
   and a reviewable log of blocked background launches.
 - **Config backup:** export/import settings as JSON (merge or replace;
   password hashes, recovery code and USB keys are never exported).
@@ -66,7 +74,9 @@ Cloudflare Workers' free plan, no card required.
   No public sign-up. Every remote action is audit-logged
   (Activity tab).
 - **Pairing** is a one-time, 10-minute code from the web app, entered
-  in Manager → Protection → Remote Access (or during install). PCs
+  after install in Manager → Protection → Remote Access (the
+  installer no longer has a pairing page; silent deployment can still
+  pre-enroll with `/ENROLL=` + `/RELAYURL=`). PCs
   connect **outbound only** — no inbound ports, no port forwarding,
   works behind NAT/CGNAT. Offline PCs fail fast; unlocks and pauses are
   never queued.
@@ -77,23 +87,25 @@ Requirements: Windows 10 1809+ or Windows 11, **x64**, administrator
 rights to install. The installer is self-contained (no .NET runtime
 to pre-install); expect ~250 MB installed.
 
-1. Download `SecureAppLocker-Setup-1.0.0.exe` from the CI artifact /
-   release (see [docs/INSTALLER.md](docs/INSTALLER.md)). The installer
-   is currently **unsigned**, so SmartScreen will warn:
+1. Download `SecureAppLocker-Setup-1.2.0.exe` from the CI artifact /
+   release (see [docs/INSTALLER.md](docs/INSTALLER.md); the setup
+   file name keeps the legacy SecureAppLocker name for CI
+   compatibility). The installer is currently **unsigned**, so
+   SmartScreen will warn:
    *More info → Run anyway*.
 2. Run it as administrator. It installs Service, Manager, UI companion
    and RemoteAgent to `C:\Program Files\SecureAppLocker`, registers
    both services (SYSTEM, auto-start, restart on failure), locks
    `%ProgramData%\SecureAppLocker` to SYSTEM + Administrators,
    autostarts the tray/prompt companion for all users, and adds Start
-   Menu + "Run via SecureAppLocker" entries. Optionally pair the PC
-   during install with a one-time code from the web app.
-   Silent deployment:
+   Menu + "Run via AppLock by Biplop" entries. Pairing is done
+   later in Manager (step 3 / Remote access below), not in the
+   installer. Silent deployment may still pre-enroll:
    ```bat
-   SecureAppLocker-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+   SecureAppLocker-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
        /RELAYURL=https://<your-relay> /ENROLL=<one-time-pairing-code>
    ```
-3. **First run:** open **SecureAppLocker Manager** (runs elevated).
+3. **First run:** open **AppLock by Biplop Manager** (runs elevated).
    There is **no default password** — first launch forces you to set a
    master password and shows a generated recovery code. Save that code
    somewhere safe and offline; it is shown once and stored only as a
@@ -102,10 +114,11 @@ to pre-install); expect ~250 MB installed.
    then turn on the **Master Protection Switch**. Test with something
    harmless (e.g. Notepad) before protecting anything critical.
 
-Upgrades install in place and preserve config + pairing. Uninstalling
-requires administrator (there is deliberately no uninstall password —
-see [docs/INSTALLER.md](docs/INSTALLER.md)); uninstall asks whether to
-also delete `%ProgramData%\SecureAppLocker` (default: keep).
+Upgrades install in place and preserve config + pairing.
+Uninstalling requires administrator **and the PC's master
+password** (silent uninstall: `/UNINSTALLPASSWORD=<master password>`;
+see [docs/INSTALLER.md](docs/INSTALLER.md)); uninstall asks whether
+to also delete `%ProgramData%\SecureAppLocker` (default: keep).
 
 ## Remote access: free Cloudflare relay (recommended) or self-host
 
@@ -184,8 +197,10 @@ deleting/disabling the last admin or yourself.
 - A fully compromised relay host could send *lock* commands and
   observe unlock passwords in transit (it still cannot unlock without
   knowing a PC's master password). Encrypting unlock payloads to a
-  per-device key, QR pairing, passkey login, a service-verified
-  uninstall password, and code signing are future work.
+  per-device key, QR pairing, passkey login, and code signing are
+  future work. (Uninstall already requires the master password,
+  checked against its stored PBKDF2 hash with limited attempts; a
+  Windows administrator can still delete the files manually.)
 - The Cloudflare relay's data has no free-plan export: losing the
   Cloudflare account/Worker means recreating users and re-pairing
   every PC. The self-hosted relay is single-instance by design —
@@ -233,8 +248,9 @@ Manager → Language; validate with `scripts/Validate-Languages.ps1`).
 
 ## Attribution & license
 
-Based on [osmanonurkoc/SecureAppLocker](https://github.com/osmanonurkoc/SecureAppLocker)
+AppLock by Biplop is based on
+[osmanonurkoc/SecureAppLocker](https://github.com/osmanonurkoc/SecureAppLocker)
 by Osman Onur Koç, used under the MIT License — see [LICENSE](LICENSE).
 This version (hotkey lock, security hardening, remote relay + web app,
-user management, installer) is a private personal derivative and is
-not affiliated with or supported by the upstream project.
+user management, installer, rebrand) is a private personal derivative
+and is not affiliated with or supported by the upstream project.

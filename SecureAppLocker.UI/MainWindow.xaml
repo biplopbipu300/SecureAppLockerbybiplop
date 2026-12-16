@@ -5,7 +5,7 @@
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d"
-    Title="SecureAppLocker">
+    Title="AppLock by Biplop">
 
 	<Grid>
 		<Grid.RowDefinitions>
@@ -37,7 +37,7 @@
 
 				<!-- Inputs -->
 				<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="8">
-					<TextBlock x:Name="AppPathText" Text="SecureAppLocker\target.exe" 
+					<TextBlock x:Name="AppPathText" Text="AppLockByBiplop\target.exe"
                                Style="{ThemeResource BodyTextBlockStyle}"/>
 					<Grid>
 						<Grid.ColumnDefinitions>

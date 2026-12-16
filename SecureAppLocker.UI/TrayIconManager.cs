@@ -554,7 +554,7 @@ namespace SecureAppLocker.UI
 				return;
 
 			TrayState nextState = ResolveCurrentState();
-			string tooltip = TruncateTooltip($"SecureAppLocker — {BuildStatusLabel(nextState)}");
+			string tooltip = TruncateTooltip($"AppLock by Biplop — {BuildStatusLabel(nextState)}");
 
 			if (!force && nextState == _currentState && string.Equals(tooltip, _lastTooltip, StringComparison.Ordinal))
 				return;
@@ -600,7 +600,7 @@ namespace SecureAppLocker.UI
 				return;
 
 			_currentState = ResolveCurrentState();
-			_lastTooltip = TruncateTooltip($"SecureAppLocker — {BuildStatusLabel(_currentState)}");
+			_lastTooltip = TruncateTooltip($"AppLock by Biplop — {BuildStatusLabel(_currentState)}");
 
 			var nid = new NOTIFYICONDATA
 			{
@@ -714,7 +714,9 @@ namespace SecureAppLocker.UI
 				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
 					return;
 
-				using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+				// Force-closing protected apps happens before the
+				// SUCCESS reply; give it room on a loaded PC.
+				using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
 				string? response = await PipeLineClient.SendAsync(client, "LOCK_NOW", timeout.Token);
 
 				if (response == "SUCCESS")

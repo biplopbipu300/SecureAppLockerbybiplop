@@ -15,6 +15,10 @@ namespace SecureAppLocker.Core
         public static readonly System.Text.Json.JsonSerializerOptions JsonOptions = new System.Text.Json.JsonSerializerOptions
         {
             TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+            // A hand-edited or imported config with camelCase keys
+            // must not deserialize to an empty default (which then
+            // overwrote the real apps list and password hash).
+            PropertyNameCaseInsensitive = true,
             WriteIndented = false
         };
 
@@ -135,7 +139,8 @@ namespace SecureAppLocker.Core
         public static LockerConfig Normalize(LockerConfig config)
         {
             config.ProtectedApps = (config.ProtectedApps ?? new System.Collections.Generic.List<AppLockRule>())
-                .FindAll(a => a != null && !string.IsNullOrWhiteSpace(a.Name));
+                .FindAll(a => a != null && !string.IsNullOrWhiteSpace(a.Name) &&
+                              !ProtectedAppDenylist.IsDenied(a.Name, a.OriginalFileName));
             foreach (var app in config.ProtectedApps)
             {
                 app.Name = app.Name.Trim();
@@ -191,11 +196,23 @@ namespace SecureAppLocker.Core
         /// A missing file is first run: creates the default, returns true.
         /// </summary>
         public static bool TryLoadConfig(out LockerConfig config)
+            => TryLoadConfig(out config, createIfMissing: true);
+
+        /// <param name="createIfMissing">
+        /// False for read-only checks (uninstall verification): a
+        /// missing file is reported, never created as a side effect.
+        /// </param>
+        public static bool TryLoadConfig(out LockerConfig config, bool createIfMissing)
         {
             string configPath = GetConfigFilePath();
 
             if (!File.Exists(configPath))
             {
+                if (!createIfMissing)
+                {
+                    config = Normalize(new LockerConfig());
+                    return false;
+                }
                 try
                 {
                     config = CreateDefaultConfig(configPath);
@@ -239,7 +256,20 @@ namespace SecureAppLocker.Core
             return false;
         }
 
+        private static readonly object SaveLock = new object();
+
         public static void SaveConfigLocal(LockerConfig config)
+        {
+            // Watcher thread, pipe handlers and the legacy-password
+            // upgrade can all save concurrently; a fixed temp name
+            // let them interleave/truncate each other's writes.
+            lock (SaveLock)
+            {
+                SaveConfigLocalLocked(config);
+            }
+        }
+
+        private static void SaveConfigLocalLocked(LockerConfig config)
         {
             string path = GetConfigFilePath();
             string json = System.Text.Json.JsonSerializer.Serialize(config, JsonOptions);
@@ -260,10 +290,25 @@ namespace SecureAppLocker.Core
                 }
             }
 
-            // Safely write the contents
-            string tempPath = path + ".tmp";
-            File.WriteAllText(tempPath, json);
-            File.Move(tempPath, path, overwrite: true);
+            // Write to a unique temp file, keep the previous config
+            // as config.dat.bak (last known-good for recovery), then
+            // atomically replace.
+            string tempPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(tempPath, json);
+                if (File.Exists(path))
+                {
+                    try { File.Copy(path, path + ".bak", overwrite: true); }
+                    catch { /* backup is best-effort, never block the save */ }
+                }
+                File.Move(tempPath, path, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); }
+                catch { }
+            }
         }
 
         public static async Task<bool> SaveConfigViaIPCAsync(LockerConfig config)
@@ -284,27 +329,15 @@ namespace SecureAppLocker.Core
             // Never hand the full config (password hash included) to a
             // squatter on the config pipe name.
             if (!PipeServerGuard.IsExpectedServer(pipeClient, "SecureAppLocker.Service.exe"))
-                throw new Exception("Config pipe server is not the SecureAppLocker service.");
+                throw new Exception("Config pipe server is not the AppLock by Biplop service.");
 
             string jsonPayload = System.Text.Json.JsonSerializer.Serialize(config, JsonOptions);
-            // Raw byte IO: reader+writer on one pipe can lose the
-            // reply when the service closes after answering.
-            byte[] payload = System.Text.Encoding.UTF8.GetBytes(
-                $"UPDATE_CONFIG|{jsonPayload}\n");
-            await pipeClient.WriteAsync(payload);
-            await pipeClient.FlushAsync();
-
-            using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
-            var buffer = new byte[4096];
-            var reply = new System.Text.StringBuilder();
-            while (true)
-            {
-                int read = await pipeClient.ReadAsync(buffer, readTimeout.Token);
-                if (read == 0) break;
-                reply.Append(System.Text.Encoding.UTF8.GetString(buffer, 0, read));
-                if (reply.ToString().Contains('\n')) break;
-            }
-            string? response = reply.ToString().Split('\n')[0].TrimEnd('\r');
+            // Shared raw-byte helper (reader+writer on one pipe can
+            // lose the reply when the service closes after answering),
+            // with a timeout covering write and read.
+            using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
+            string? response = await PipeLineClient.SendAsync(
+                pipeClient, $"UPDATE_CONFIG|{jsonPayload}", timeout.Token);
             
             if (response == "SUCCESS")
             {

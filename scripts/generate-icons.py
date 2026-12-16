@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Generate all binary icon/logo assets for SecureAppLocker.
+"""Generate all binary icon/logo assets for AppLock by Biplop.
 
-The repository intentionally contains no binary files (icons are generated
-at build time, in CI and locally). Design: a clean rounded-square gradient
-(deep indigo -> teal) with a minimal white padlock. Tray variants differ by
-accent colour and a small badge so state is readable at 16px.
+Windows icons are generated at build time (in CI and locally) rather
+than stored in git; the relay PWA icons are generated into
+SecureAppLocker.Relay/wwwroot. Design: a clean rounded-square gradient
+(violet #6D28D9 -> rose #BE185D) with a minimal white padlock. Tray
+variants differ by accent colour and a small badge so state is
+readable at 16px. (Internal project/path names keep the legacy
+SecureAppLocker name; only the product brand changed.)
 
 Requires Pillow:  pip install Pillow
 Usage:            python scripts/generate-icons.py
@@ -18,8 +21,8 @@ ROOT = Path(__file__).resolve().parent.parent
 S = 1024  # supersample canvas; downscaled for crisp edges
 ICO_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
 
-INDIGO = (79, 70, 229)    # #4F46E5
-TEAL = (13, 148, 136)     # #0D9488
+VIOLET = (109, 40, 217)   # #6D28D9 (brand primary)
+ROSE = (190, 24, 93)      # #BE185D (brand secondary)
 GREEN = (22, 163, 74)     # #16A34A
 AMBER = (217, 119, 6)     # #D97706
 GRAY = (100, 116, 139)    # #64748B
@@ -112,8 +115,8 @@ def badge(d, size, colour, kind):
                   fill=WHITE)
 
 
-def make_icon(top_left=INDIGO, bottom_right=TEAL, badge_colour=None,
-              badge_kind=None, open_shackle=False):
+def make_icon(top_left=VIOLET, bottom_right=ROSE, badge_colour=None,
+              badge_kind=None, open_shackle=False, output_size=256):
     base = gradient(S, top_left, bottom_right).convert("RGBA")
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     img.paste(base, (0, 0), rounded_mask(S))
@@ -122,7 +125,19 @@ def make_icon(top_left=INDIGO, bottom_right=TEAL, badge_colour=None,
     draw_lock(d, S / 2, S * 0.54, S * 0.46, hole, open_shackle=open_shackle)
     if badge_colour is not None:
         badge(d, S, badge_colour, badge_kind)
-    return img.resize((256, 256), Image.LANCZOS)
+    return img.resize((output_size, output_size), Image.LANCZOS)
+
+
+def make_maskable_icon(output_size=512):
+    """PWA maskable icon: full-bleed gradient (the platform applies
+    its own mask, so no rounded corners / transparency) with the
+    lock kept inside the central safe zone (~80% diameter circle),
+    so circle/squircle crops never clip it."""
+    img = gradient(S, VIOLET, ROSE).convert("RGBA")
+    d = ImageDraw.Draw(img)
+    hole = lerp(VIOLET, ROSE, 0.5)
+    draw_lock(d, S / 2, S * 0.52, S * 0.34, hole)
+    return img.resize((output_size, output_size), Image.LANCZOS)
 
 
 def save_ico(img, rel_path):
@@ -163,14 +178,27 @@ def main():
         save_png(main_icon, f"{project}/Assets/Wide310x150Logo.png", (310, 150))
         save_png(main_icon, f"{project}/Assets/SplashScreen.png", (620, 300))
 
-    # Tray state icons.
+    # Relay PWA icons (shared wwwroot for both relay implementations).
+    pwa_icon = make_icon(output_size=512)
+    save_png(pwa_icon, "SecureAppLocker.Relay/wwwroot/icon-192.png",
+             (192, 192))
+    save_png(pwa_icon, "SecureAppLocker.Relay/wwwroot/icon-512.png",
+             (512, 512))
+    save_png(make_maskable_icon(),
+             "SecureAppLocker.Relay/wwwroot/icon-maskable-512.png",
+             (512, 512))
+
+    # Tray state icons. Active uses the brand gradient; the other
+    # states keep their semantic colours (green/amber/gray) with
+    # gradients that sit coherently next to violet/rose, and USB
+    # uses a lighter violet -> rose so it reads as "brand, key in".
     tray = {
         "tray_active.ico": make_icon(),
-        "tray_unlocked.ico": make_icon(GREEN, TEAL, GREEN, "check",
-                                       open_shackle=True),
+        "tray_unlocked.ico": make_icon(GREEN, (5, 150, 105), GREEN,
+                                       "check", open_shackle=True),
         "tray_paused.ico": make_icon(AMBER, (234, 88, 12), AMBER, "pause"),
         "tray_disabled.ico": make_icon(GRAY, (71, 85, 105), GRAY, "off"),
-        "tray_usb.ico": make_icon(TEAL, (8, 145, 178), TEAL, "usb"),
+        "tray_usb.ico": make_icon((124, 58, 237), ROSE, VIOLET, "usb"),
     }
     for name, img in tray.items():
         save_ico(img, f"SecureAppLocker.UI/Assets/Tray/{name}")

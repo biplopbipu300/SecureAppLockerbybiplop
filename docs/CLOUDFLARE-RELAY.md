@@ -1,6 +1,7 @@
-# Cloudflare relay — completely free, no card
+# AppLock by Biplop Cloudflare relay — completely free, no card
 
-The relay has two interchangeable implementations with the same API,
+The AppLock by Biplop relay (formerly SecureAppLocker) has two
+interchangeable implementations with the same API,
 same PWA, and same command security:
 
 | | ASP.NET relay | Cloudflare relay |

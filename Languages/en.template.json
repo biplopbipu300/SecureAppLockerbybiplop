@@ -7,7 +7,7 @@
     "version": "1.2.1"
   },
   "strings": {
-    "Window.Title": "SecureAppLocker Manager",
+    "Window.Title": "AppLock by Biplop Manager",
 
     "Common.OK": "OK",
     "Common.Cancel": "Cancel",
@@ -23,7 +23,7 @@
     "Common.SaveIpcFailed": "Failed to save configuration via IPC.",
     "Common.SaveIpcUnavailable": "Failed to save configuration via IPC. Service might be unavailable.",
 
-    "Prompt.WindowTitle": "SecureAppLocker",
+    "Prompt.WindowTitle": "AppLock by Biplop",
     "Prompt.Title": "First, verify the master password.",
     "Prompt.PasswordLabel": "Password",
     "Prompt.PasswordPlaceholder": "Enter master password",
@@ -154,7 +154,7 @@
     "UsbKeys.RevokedMsg": "USB key '{0}' revoked.",
     "UsbKeys.RegisterDialogDesc": "A hidden 256-bit key entry (.salkeys) will be added to the selected USB drive and bound to this PC's hardware ID and Volume GUID. Existing keys for other PCs are preserved.",
     "UsbKeys.RevokeDialogTitle": "Revoke USB Key",
-    "UsbKeys.RevokeLegacyPrompt": "Revoke USB key '{0}' on this PC? Only delete the legacy .salkey file if no older SecureAppLocker installation uses it.",
+    "UsbKeys.RevokeLegacyPrompt": "Revoke USB key '{0}' on this PC? Only delete the legacy .salkey file if no older SecureAppLocker / AppLock by Biplop installation uses it.",
     "UsbKeys.DeleteLegacyCheck": "Also delete the legacy .salkey file from the USB drive",
     "UsbKeys.RevokeAction": "Revoke",
 
@@ -201,7 +201,7 @@
     "BackupLogs.ImportDialogTitle": "Import Configuration Backup",
     "BackupLogs.ExportSuccess": "Configuration exported to {0}.",
     "BackupLogs.ExportFailed": "Failed to export configuration: {0}",
-    "BackupLogs.InvalidBackup": "The selected file is not a valid SecureAppLocker backup.",
+    "BackupLogs.InvalidBackup": "The selected file is not a valid AppLock by Biplop backup.",
     "BackupLogs.ParseBackupFailed": "Failed to parse the selected backup file.",
     "BackupLogs.ImportSummaryFormat": "Protected Apps: {0}\nSystem Hardening: {1}\nTrusted Parents: {2}\nTrusted Commands: {3}\nUnlock Mode: {4} ({5} min, {6} ms)\n\nMerge adds missing rules while keeping your current settings. Replace All overwrites your current rules and settings. Your master password and recovery key are never modified.",
     "BackupLogs.MergeAction": "Merge",
@@ -245,7 +245,7 @@
     "Audit.Refreshed": "Audit logs refreshed.",
 
     "Language.DisplayLanguage": "Display Language",
-    "Language.DisplayLanguageDesc": "Choose the interface language for SecureAppLocker Manager and the password prompt. Missing entries automatically fall back to English.",
+    "Language.DisplayLanguageDesc": "Choose the interface language for AppLock by Biplop Manager and the password prompt. Missing entries automatically fall back to English.",
     "Language.Reload": "Reload",
     "Language.CommunityTitle": "Community Translations",
     "Language.CommunityDesc": "Add or customize a language by placing a single JSON file in the Languages folder and clicking Reload. Contributions are welcome via GitHub.",
@@ -269,7 +269,7 @@
     "About.LinkIssues": "Report an Issue",
     "About.LinkWebsite": "Original project by Osman Onur Koç (upstream)",
     "About.LicenseTitle": "License",
-    "About.LicenseDesc": "SecureAppLocker is open-source software released under the MIT License.",
+    "About.LicenseDesc": "AppLock by Biplop is open-source software released under the MIT License, based on the original SecureAppLocker by Osman Onur Koç.",
     "About.LinkLicense": "View MIT License on GitHub",
     "About.VersionFormat": "Version {0}",
     "About.OpenReleaseFailed": "Failed to open release page: {0}",

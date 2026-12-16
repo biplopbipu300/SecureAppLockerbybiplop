@@ -7,7 +7,7 @@
     xmlns:core="using:SecureAppLocker.Core"
     xmlns:local="using:SecureAppLocker.Manager"
     mc:Ignorable="d"
-    Title="SecureAppLocker Manager">
+    Title="AppLock by Biplop Manager">
 
 	<Grid x:Name="MainRootGrid" Background="Transparent" Visibility="Collapsed">
 		<Grid.Resources>
@@ -58,7 +58,7 @@
 			<Grid x:Name="AppTitleBar" Grid.Column="1" Background="Transparent" Padding="16,0,0,0">
 				<StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="10">
 					<Image Source="ms-appx:///Assets/logo.png" Width="20" Height="20" />
-					<TextBlock Text="SecureAppLocker" Style="{ThemeResource CaptionTextBlockStyle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+					<TextBlock Text="AppLock by Biplop" Style="{ThemeResource CaptionTextBlockStyle}" FontWeight="SemiBold" VerticalAlignment="Center" />
 				</StackPanel>
 			</Grid>
 		</Grid>
@@ -188,7 +188,7 @@
 													<ColumnDefinition Width="Auto"/>
 												</Grid.ColumnDefinitions>
 												<TextBlock FontSize="14" Text="{Binding Name}" VerticalAlignment="Center"/>
-												<ToggleSwitch Grid.Column="1" MinWidth="0" HorizontalAlignment="Right" IsOn="{Binding IsEnabled, Mode=TwoWay}" Margin="0,0,12,0" OffContent="" OnContent="" VerticalAlignment="Center"/>
+												<ToggleSwitch Grid.Column="1" MinWidth="0" HorizontalAlignment="Right" IsOn="{Binding IsEnabled, Mode=TwoWay}" Toggled="AppEnabled_Toggled" Margin="0,0,12,0" OffContent="" OnContent="" VerticalAlignment="Center"/>
 												<Button Background="Transparent" Click="RemoveApp_Click" Grid.Column="2" Padding="4" Tag="{Binding}" ToolTipService.ToolTip="Remove App" local:Loc.Tooltip="Apps.RemoveTooltip" VerticalAlignment="Center">
 													<FontIcon FontSize="16" Glyph="&#xE74D;"/>
 												</Button>
@@ -326,7 +326,7 @@
 							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 								<StackPanel Spacing="2">
 									<TextBlock Text="Remote Access" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-									<TextBlock Text="Pair this PC with the SecureAppLocker web app to lock/unlock it from anywhere. Generate a one-time pairing code in the web app (Pair device), then enter the relay address and code here. The Remote Agent service connects outbound only." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+									<TextBlock Text="Optional, set up any time: pair this PC with the AppLock by Biplop web app to lock/unlock it from anywhere. Generate a one-time pairing code in the web app (Pair device), then enter the relay address and code here. The Remote Agent service connects outbound only. Local protection works without pairing." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 								</StackPanel>
 								<TextBlock x:Name="RemoteStatusText" Text="Not paired." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 								<TextBox x:Name="RemoteRelayUrlBox" Header="Relay address (https://…)" PlaceholderText="https://relay.example.com" />
@@ -549,7 +549,7 @@
 						<StackPanel x:Name="LanguagePage" Spacing="16" Visibility="Collapsed">
 							<StackPanel Spacing="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 								<TextBlock Text="Display Language" local:Loc.Key="Language.DisplayLanguage" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-								<TextBlock Text="Choose the interface language for SecureAppLocker Manager and the password prompt. Missing entries automatically fall back to English." local:Loc.Key="Language.DisplayLanguageDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+								<TextBlock Text="Choose the interface language for AppLock by Biplop Manager and the password prompt. Missing entries automatically fall back to English." local:Loc.Key="Language.DisplayLanguageDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 								<Grid ColumnSpacing="8">
 									<Grid.ColumnDefinitions>
 										<ColumnDefinition Width="*" />
@@ -584,9 +584,9 @@
 									<Image Grid.Column="0" Source="ms-appx:///Assets/logo.png" Width="48" Height="48" VerticalAlignment="Center" />
 
 									<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-										<TextBlock Text="SecureAppLocker" Style="{ThemeResource SubtitleTextBlockStyle}" FontWeight="SemiBold" />
+										<TextBlock Text="AppLock by Biplop" Style="{ThemeResource SubtitleTextBlockStyle}" FontWeight="SemiBold" />
 										<TextBlock x:Name="AboutVersionText" Text="Version 1.2.0" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-										<TextBlock Text="System-level application locker for Windows. Based on the original SecureAppLocker by Osman Onur Koç (MIT License)." local:Loc.Key="About.Tagline" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+										<TextBlock Text="System-level application locker for Windows by Biplop. Based on the original SecureAppLocker by Osman Onur Koç (MIT License)." local:Loc.Key="About.Tagline" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
 									</StackPanel>
 
 									<Button x:Name="CopyVersionButton" Grid.Column="2" Content="Copy version" local:Loc.Key="About.CopyVersion" Click="CopyVersion_Click" VerticalAlignment="Center" />
@@ -625,7 +625,7 @@
 
 							<StackPanel Spacing="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
 								<TextBlock Text="License" local:Loc.Key="About.LicenseTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-								<TextBlock Text="SecureAppLocker is open-source software released under the MIT License." local:Loc.Key="About.LicenseDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+								<TextBlock Text="AppLock by Biplop is open-source software released under the MIT License, based on SecureAppLocker by Osman Onur Koç." local:Loc.Key="About.LicenseDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 								<HyperlinkButton Content="View MIT License on GitHub" local:Loc.Key="About.LinkLicense" NavigateUri="https://github.com/biplopbipu300/SecureAppLockerbybiplop/blob/main/LICENSE" Padding="4,4" />
 							</StackPanel>
 						</StackPanel>

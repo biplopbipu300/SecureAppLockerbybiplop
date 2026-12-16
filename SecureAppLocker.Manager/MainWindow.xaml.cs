@@ -31,6 +31,11 @@ namespace SecureAppLocker.Manager
         // remote pause (service-persisted) is not wiped by an
         // unrelated settings save from a stale Manager window.
         private bool _pauseChangedLocally;
+        // True when config.dat exists but cannot be parsed. Saves are
+        // refused in that state: substituting an empty config and
+        // saving it wiped the protected-apps list and password hash.
+        private bool _configUnreadable;
+        private System.Threading.CancellationTokenSource? _appToggleSaveCts;
         private readonly DispatcherTimer _pauseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private string? _latestReleaseUrl;
         private bool _isCheckingUpdates;
@@ -92,7 +97,7 @@ namespace SecureAppLocker.Manager
             _ = Task.Run(StartActivationPipeServerAsync);
 
             LoadConfiguration();
-            this.Title = LocalizationManager.T("Window.Title", "SecureAppLocker Manager");
+            this.Title = LocalizationManager.T("Window.Title", "AppLock by Biplop Manager");
             UpdatePageTitle();
             LoadAboutInfo();
             RefreshUpdateStatusText();
@@ -108,6 +113,23 @@ namespace SecureAppLocker.Manager
             if (this.Content is FrameworkElement rootElement)
             {
                 rootElement.Loaded -= MainWindow_Loaded;
+            }
+
+            if (_configUnreadable)
+            {
+                // Never run first-run setup over an unreadable config:
+                // that path overwrites apps/password with defaults.
+                var dialog = new ContentDialog
+                {
+                    Title = LocalizationManager.T("Common.ConfigUnreadableTitle", "Configuration unreadable"),
+                    Content = LocalizationManager.T("Common.ConfigUnreadable",
+                        "Configuration file is unreadable. Your existing settings were NOT overwritten; restore config.dat.bak or repair the file, then reopen Manager."),
+                    CloseButtonText = LocalizationManager.T("Common.Close", "Close"),
+                    XamlRoot = this.Content.XamlRoot
+                };
+                await dialog.ShowAsync();
+                Application.Current.Exit();
+                return;
             }
 
             // First run: no master password exists yet (and there is no
@@ -245,20 +267,18 @@ namespace SecureAppLocker.Manager
                             }
                             else
                             {
-                                if (PasswordHasher.Verify(enteredPassword, _config.MasterPasswordHash))
-                                {
-                                    isAuthenticated = true;
-                                    await TryUpgradeLegacyMasterPasswordAsync(enteredPassword);
-                                }
-                                else
-                                {
-                                    args.Cancel = true;
-                                    passwordBox.IsEnabled = true;
-                                    dialog.IsPrimaryButtonEnabled = true;
-                                    passwordBox.Password = string.Empty;
-                                    errorTextBlock.Text = LocalizationManager.T("Auth.InvalidPassword", "Invalid master password. Please try again.");
-                                    errorTextBlock.Visibility = Visibility.Visible;
-                                }
+                                // No local-verify fallback: it bypassed
+                                // the service lockout and masked pipe
+                                // failures. The service is the only
+                                // verifier; if it cannot answer, say so.
+                                args.Cancel = true;
+                                passwordBox.IsEnabled = true;
+                                dialog.IsPrimaryButtonEnabled = true;
+                                passwordBox.Password = string.Empty;
+                                errorTextBlock.Text = reply == "BUSY"
+                                    ? LocalizationManager.T("Auth.ServiceBusy", "Service is busy, try again in a moment.")
+                                    : LocalizationManager.T("Auth.ServiceUnavailable", "Cannot reach the AppLock by Biplop service. Check that the service is running, then try again.");
+                                errorTextBlock.Visibility = Visibility.Visible;
                             }
                         }
                         finally
@@ -612,7 +632,12 @@ namespace SecureAppLocker.Manager
 
         private void LoadConfiguration()
         {
-            _config = ConfigManager.LoadConfig();
+            _configUnreadable = !ConfigManager.TryLoadConfig(out _config);
+            if (_configUnreadable)
+            {
+                ShowError(LocalizationManager.T("Common.ConfigUnreadable",
+                    "Configuration file is unreadable. Your existing settings were NOT overwritten; restore config.dat.bak or repair the file, then reopen Manager."));
+            }
             _pauseChangedLocally = false;
             LocalizationManager.LoadLanguage(_config.Language);
             PopulateLanguagesComboBox();
@@ -702,7 +727,12 @@ namespace SecureAppLocker.Manager
                 HardeningSwitch.IsOn = allLocked;
 
                 if (SystemToolsContainer != null)
-                    SystemToolsContainer.Visibility = allLocked ? Visibility.Visible : Visibility.Collapsed;
+                    // Show individually-added system tools too: hiding
+                    // the container unless ALL tools were present made
+                    // a manually protected cmd.exe look "missing".
+                    SystemToolsContainer.Visibility =
+                        (allLocked || SystemAppsList.Count > 0)
+                            ? Visibility.Visible : Visibility.Collapsed;
 
                 HardeningSwitch.Toggled += HardeningSwitch_Toggled;
             }
@@ -725,6 +755,56 @@ namespace SecureAppLocker.Manager
             {
                 OldPasswordBox.Visibility = Visibility.Visible;
             }
+            RefreshProtectionBanner();
+        }
+
+        private void RefreshProtectionBanner()
+        {
+            if (_configUnreadable)
+                return;
+            if (_config.ProtectedApps.Count > 0 &&
+                !string.IsNullOrEmpty(_config.MasterPasswordHash) &&
+                !_config.IsActive)
+            {
+                ShowInfo(LocalizationManager.T("Protection.OffWithApps",
+                    "Protection is OFF: your protected apps are not being locked. Turn on protection to enforce the list."));
+                return;
+            }
+            string? stopped = StoppedServiceNames();
+            if (stopped != null)
+            {
+                ShowError(LocalizationManager.F("Protection.ServiceStopped",
+                    "Windows service not running: {0}. Protection and remote unlock will not work until it is started (re-running setup repairs it).",
+                    stopped));
+            }
+        }
+
+        private static string? StoppedServiceNames()
+        {
+            var stopped = new List<string>();
+            foreach (string name in new[]
+                     { "SecureAppLockerService", "SecureAppLockerRemoteAgent" })
+            {
+                try
+                {
+                    var psi = new System.Diagnostics.ProcessStartInfo(
+                        "sc.exe", $"query \"{name}\"")
+                    {
+                        RedirectStandardOutput = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    };
+                    using var proc = System.Diagnostics.Process.Start(psi);
+                    if (proc == null) { stopped.Add(name); continue; }
+                    string output = proc.StandardOutput.ReadToEnd();
+                    proc.WaitForExit(3000);
+                    // STATE code 4 = RUNNING (word is localized).
+                    if (!Regex.IsMatch(output, @"STATE\s+:\s+4\b"))
+                        stopped.Add(name);
+                }
+                catch { stopped.Add(name); }
+            }
+            return stopped.Count == 0 ? null : string.Join(", ", stopped);
         }
 
         private bool IsMatchWithWildcard(string pattern, string target)
@@ -1244,7 +1324,7 @@ namespace SecureAppLocker.Manager
         {
             DispatcherQueue.TryEnqueue(() =>
             {
-                this.Title = LocalizationManager.T("Window.Title", "SecureAppLocker Manager");
+                this.Title = LocalizationManager.T("Window.Title", "AppLock by Biplop Manager");
                 UpdatePageTitle();
                 LoadAboutInfo();
                 RefreshUpdateStatusText();
@@ -1543,7 +1623,7 @@ namespace SecureAppLocker.Manager
         [DllImport("comdlg32.dll", SetLastError = true, CharSet = CharSet.Auto)]
         public static extern bool GetSaveFileName([In, Out] OpenFileName ofn);
 
-        private void BrowseApp_Click(object sender, RoutedEventArgs e)
+        private async void BrowseApp_Click(object sender, RoutedEventArgs e)
         {
             try
             {
@@ -1595,23 +1675,35 @@ namespace SecureAppLocker.Manager
                         originalName = fileName;
                     }
 
-                    bool isDuplicate = AppsList.Any(x =>
-                    x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
-                    (!string.IsNullOrEmpty(originalName) && !string.IsNullOrEmpty(x.OriginalFileName) && x.OriginalFileName.Equals(originalName, StringComparison.OrdinalIgnoreCase)))
-                    ||
-                    SystemAppsList.Any(x =>
-                    x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
-                    (!string.IsNullOrEmpty(originalName) && !string.IsNullOrEmpty(x.OriginalFileName) && x.OriginalFileName.Equals(originalName, StringComparison.OrdinalIgnoreCase)));
+                    if (ProtectedAppDenylist.IsDenied(fileName, originalName))
+                    {
+                        ShowInfo(LocalizationManager.F("Apps.CannotProtectSystem",
+                            "{0} is part of Windows or AppLock by Biplop and cannot be locked.", fileName));
+                        return;
+                    }
+
+                    // Duplicate = same executable name. Sharing an
+                    // OriginalFilename (electron.exe, chrome.exe...)
+                    // must not block protecting a different app.
+                    bool isDuplicate =
+                        AppsList.Any(x => x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase)) ||
+                        SystemAppsList.Any(x => x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase));
 
                     if (!isDuplicate)
                     {
-                        AppsList.Add(new AppLockRule 
-                        { 
-                            Name = fileName, 
-                            OriginalFileName = originalName, 
-                            ProductName = productName, 
-                            IsEnabled = true 
+                        AppsList.Add(new AppLockRule
+                        {
+                            Name = fileName,
+                            OriginalFileName = originalName,
+                            ProductName = productName,
+                            IsEnabled = true
                         });
+                        // Auto-save immediately: add/remove used to
+                        // require a separate Save click, and any other
+                        // settings save silently discarded the change
+                        // ("the protected app is missing").
+                        await SaveConfigAndNotifyAsync(LocalizationManager.F(
+                            "Apps.AddedAndSaved", "{0} added to protected apps and saved.", fileName));
                     }
                     else
                     {
@@ -1760,9 +1852,9 @@ namespace SecureAppLocker.Manager
             if (addedCount > 0)
             {
                 string msg = addedCount == 1
-                    ? LocalizationManager.T("Apps.AddedSingle", "1 application added. Click 'Save Configuration' to apply.")
-                    : LocalizationManager.F("Apps.AddedMultiple", "{0} applications added. Click 'Save Configuration' to apply.", addedCount);
-                ShowSuccess(msg);
+                    ? LocalizationManager.T("Apps.AddedSingle", "1 application added to protected apps and saved.")
+                    : LocalizationManager.F("Apps.AddedMultiple", "{0} applications added to protected apps and saved.", addedCount);
+                await SaveConfigAndNotifyAsync(msg);
             }
             else if (duplicateCount > 0)
             {
@@ -1775,19 +1867,13 @@ namespace SecureAppLocker.Manager
             try
             {
                 string fileName = System.IO.Path.GetFileName(filePath);
-                // Never protect the shell, logon, or SecureAppLocker
+                // Never protect the shell, logon, or AppLock by Biplop
                 // itself: that locks the user out of the undo tool.
-                string[] denylist =
-                {
-                    "explorer.exe", "winlogon.exe", "dwm.exe", "ctfmon.exe",
-                    "csrss.exe", "smss.exe", "lsass.exe", "services.exe",
-                    "SecureAppLocker.Manager.exe", "SecureAppLocker.UI.exe",
-                    "SecureAppLocker.Service.exe", "SecureAppLocker.RemoteAgent.exe"
-                };
-                if (denylist.Contains(fileName, StringComparer.OrdinalIgnoreCase))
+                // Shared Core denylist (also enforced in Normalize).
+                if (ProtectedAppDenylist.IsDenied(fileName))
                 {
                     StatusInfoBar.Title = "Cannot protect system components";
-                    StatusInfoBar.Message = $"{fileName} is part of Windows or SecureAppLocker and cannot be locked.";
+                    StatusInfoBar.Message = $"{fileName} is part of Windows or AppLock by Biplop and cannot be locked.";
                     StatusInfoBar.Severity = InfoBarSeverity.Warning;
                     StatusInfoBar.IsOpen = true;
                     return false;
@@ -1808,13 +1894,9 @@ namespace SecureAppLocker.Manager
                     originalName = fileName;
                 }
 
-                bool isDuplicate = AppsList.Any(x =>
-                x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
-                (!string.IsNullOrEmpty(originalName) && !string.IsNullOrEmpty(x.OriginalFileName) && x.OriginalFileName.Equals(originalName, StringComparison.OrdinalIgnoreCase)))
-                ||
-                SystemAppsList.Any(x =>
-                x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
-                (!string.IsNullOrEmpty(originalName) && !string.IsNullOrEmpty(x.OriginalFileName) && x.OriginalFileName.Equals(originalName, StringComparison.OrdinalIgnoreCase)));
+                bool isDuplicate =
+                    AppsList.Any(x => x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase)) ||
+                    SystemAppsList.Any(x => x.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase));
 
                 if (isDuplicate)
                     return false;
@@ -1835,12 +1917,35 @@ namespace SecureAppLocker.Manager
             }
         }
 
-        private void RemoveApp_Click(object sender, RoutedEventArgs e)
+        private async void RemoveApp_Click(object sender, RoutedEventArgs e)
         {
             if (sender is Button btn && btn.Tag is AppLockRule appRule)
             {
                 AppsList.Remove(appRule);
+                SystemAppsList.Remove(appRule);
+                await SaveConfigAndNotifyAsync(LocalizationManager.F(
+                    "Apps.RemovedAndSaved", "{0} removed from protected apps and saved.", appRule.Name));
             }
+        }
+
+        private async void AppEnabled_Toggled(object sender, RoutedEventArgs e)
+        {
+            // Per-app enable toggle auto-saves like add/remove,
+            // debounced: binding sync can fire Toggled for several
+            // rows at once when the list is realized. The service
+            // treats an unchanged config as a no-op, so a spurious
+            // save cannot relock anything.
+            if (MainRootGrid.Visibility != Visibility.Visible)
+                return;
+            _appToggleSaveCts?.Cancel();
+            var cts = new System.Threading.CancellationTokenSource();
+            _appToggleSaveCts = cts;
+            try
+            {
+                await System.Threading.Tasks.Task.Delay(600, cts.Token);
+                await SaveConfigAndNotifyAsync();
+            }
+            catch (System.Threading.Tasks.TaskCanceledException) { }
         }
 
         private async void SaveApps_Click(object sender, RoutedEventArgs e)
@@ -2453,7 +2558,7 @@ namespace SecureAppLocker.Manager
 
             try
             {
-                string defaultName = $"SecureAppLocker_Backup_{DateTime.Now:yyyy-MM-dd}.json";
+                string defaultName = $"AppLockByBiplop_Backup_{DateTime.Now:yyyy-MM-dd}.json";
                 string? filePath = ShowSaveJsonDialog(defaultName);
                 if (string.IsNullOrWhiteSpace(filePath))
                     return;
@@ -2953,9 +3058,27 @@ namespace SecureAppLocker.Manager
 
         private async System.Threading.Tasks.Task SaveConfigAndNotifyAsync(string? message = null)
         {
+            if (_configUnreadable)
+            {
+                ShowError(LocalizationManager.T("Common.ConfigUnreadable",
+                    "Configuration file is unreadable. Your existing settings were NOT overwritten; restore config.dat.bak or repair the file, then reopen Manager."));
+                return;
+            }
             try
             {
-                var freshConfig = ConfigManager.LoadConfig();
+                // Always sync the visible protected-apps lists first,
+                // so no save path can discard add/remove/toggle edits.
+                _config.ProtectedApps = AppsList.Concat(SystemAppsList)
+                    .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => g.First())
+                    .ToList();
+                if (!ConfigManager.TryLoadConfig(out var freshConfig))
+                {
+                    _configUnreadable = true;
+                    ShowError(LocalizationManager.T("Common.ConfigUnreadable",
+                        "Configuration file is unreadable. Your existing settings were NOT overwritten; restore config.dat.bak or repair the file, then reopen Manager."));
+                    return;
+                }
                 freshConfig.TimeoutMinutes = _config.TimeoutMinutes;
                 freshConfig.PollingIntervalMs = _config.PollingIntervalMs;
                 freshConfig.UnlockMode = _config.UnlockMode;
@@ -2982,6 +3105,7 @@ namespace SecureAppLocker.Manager
                     // Reflect any pause adopted from disk (remote pause).
                     UpdatePauseUiState();
                     ShowSuccess(message ?? LocalizationManager.T("Common.ConfigSaved", "Configuration saved successfully."));
+                    RefreshProtectionBanner();
                 }
                 else
                 {

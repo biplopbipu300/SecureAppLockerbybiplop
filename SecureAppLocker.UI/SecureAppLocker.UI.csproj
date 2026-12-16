@@ -18,11 +18,11 @@
     <ApplicationIcon>icon.ico</ApplicationIcon>
 
     <!-- Metadata & Copyright Information -->
-    <Company>Osman Onur Koç</Company>
-    <Product>SecureAppLocker UI</Product>
-    <AssemblyTitle>SecureAppLocker Password Prompt UI</AssemblyTitle>
-    <Description>Password verification interface for SecureAppLocker</Description>
-    <Copyright>www.osmanonurkoc.com</Copyright>
+    <Company>Biplop</Company>
+    <Product>AppLock by Biplop UI</Product>
+    <AssemblyTitle>AppLock by Biplop Password Prompt UI</AssemblyTitle>
+    <Description>Password verification interface for AppLock by Biplop</Description>
+    <Copyright>Biplop. Based on SecureAppLocker by Osman Onur Koç (MIT License).</Copyright>
   </PropertyGroup>
 
   <ItemGroup>

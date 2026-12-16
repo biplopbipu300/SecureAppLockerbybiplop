@@ -107,7 +107,7 @@ for (const [name, v] of [["light", light], ["dark", dark]]) {
 }
 
 // --- service worker: shell only, API network-only, nav fallback ---
-assert.match(swJs, /sal-remote-shell-v4/);
+assert.match(swJs, /sal-remote-shell-v5/);
 for (const p of ["/api/", "/ws/", "/hubs/"]) {
   assert.ok(swJs.includes(`startsWith("${p}")`), `sw excludes ${p}`);
 }
@@ -119,6 +119,11 @@ assert.match(headers, /Content-Security-Policy:.*object-src 'none'/);
 assert.match(headers, /Cache-Control: no-cache/);
 assert.match(headers, /Permissions-Policy:/);
 assert.equal(manifest.display, "standalone");
+assert.equal(manifest.name, "AppLock by Biplop");
+assert.equal(manifest.short_name, "AppLock");
+assert.equal(manifest.theme_color, "#6d28d9");
+assert.ok(indexHtml.includes("<title>AppLock by Biplop Remote</title>"),
+  "index.html carries the AppLock by Biplop brand");
 const pngIcons = manifest.icons.filter((i) => i.type === "image/png");
 assert.ok(pngIcons.some((i) => i.sizes === "192x192"));
 assert.ok(pngIcons.some((i) => i.sizes === "512x512"));

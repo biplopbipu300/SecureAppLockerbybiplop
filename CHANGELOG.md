@@ -1,8 +1,55 @@
 # Changelog
 
-All notable changes to this version of SecureAppLocker.
+All notable changes to AppLock by Biplop (formerly SecureAppLocker;
+based on the original SecureAppLocker by Osman Onur Koç, MIT).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [Semantic Versioning](https://semver.org).
+
+## [1.2.0] — 2026-12-16
+
+Rebrand + overhaul fixes.
+
+### Changed
+- **Rebranded to AppLock by Biplop** (formerly SecureAppLocker):
+  violet `#6D28D9` → rose `#BE185D` palette (dark accents `#C4B5FD`
+  / `#F9A8D4`) across app/tray/PWA icons, WinUI accent colour, and
+  the relay web app (manifest name "AppLock by Biplop", short name
+  "AppLock", service-worker shell cache v5). Product metadata,
+  language strings, and docs updated; MIT attribution to Osman Onur
+  Koç / upstream kept. Internal names are unchanged on purpose —
+  service names, pipe names, mutexes, exe/project names, ProgramData
+  and registry paths, the setup file name
+  (`SecureAppLocker-Setup-1.2.0.exe`), the Cloudflare worker name,
+  session cookie, and Durable Object class — so upgrades, existing
+  installs, and pairings keep working.
+- **Installer:** relay pairing is done after install in Manager →
+  Protection → Remote Access; the installer no longer has a pairing
+  page (silent `/ENROLL=` + `/RELAYURL=` pre-enrollment remains).
+  Building the installer requires Inno Setup **6.6 or newer**.
+
+### Fixed
+- Local master-password unlock after a relay lock failed with
+  "Error contacting Service": the pipe-server guard read the SYSTEM
+  service's `Process.MainModule` from the non-elevated UI, which
+  Windows denies. It now uses `QueryFullProcessImageName`, and pipe
+  servers drain replies before disconnecting so fast replies
+  (lock/unlock confirmations) cannot be lost. Local protection,
+  hotkey/tray lock, and local unlock work fully offline with no
+  relay pairing; the relay is an optional extra.
+- Lock (tray / hotkey / relay) immediately force-closes
+  already-open protected programs. Warning: unsaved work in those
+  programs is discarded.
+- Uninstall is password-protected and fails closed on a corrupt
+  config: master password or recovery code, limited attempts;
+  silent uninstall uses `/UNINSTALLPASSWORD=`.
+- Protected apps added/removed/toggled in Manager now save
+  immediately (previously a separate Save click was required and
+  other settings saves silently discarded the change), system-tool
+  rules stay visible, and a corrupt config can no longer be
+  overwritten with an empty one.
+- No tray Exit; closing the prompt only hides it, and the service
+  watchdog relaunches the UI companion (tray/hotkey/prompt) if its
+  process is killed.
 
 ## [1.1.0] — 2026-12-13
 

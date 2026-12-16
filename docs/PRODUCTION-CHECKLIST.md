@@ -1,4 +1,4 @@
-# Production checklist — SecureAppLocker 1.0.0
+# Production checklist — AppLock by Biplop (formerly SecureAppLocker)
 
 The go/no-go gate for calling 1.0.0 "production ready" and rolling it
 out to other PCs/users. Work top to bottom; check items off with date

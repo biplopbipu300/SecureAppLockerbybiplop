@@ -7,7 +7,7 @@
     "version": "1.2.1"
   },
   "strings": {
-    "Window.Title": "SecureAppLocker Yöneticisi",
+    "Window.Title": "AppLock by Biplop Yöneticisi",
 
     "Common.OK": "Tamam",
     "Common.Cancel": "İptal",
@@ -23,7 +23,7 @@
     "Common.SaveIpcFailed": "Yapılandırma IPC üzerinden kaydedilemedi.",
     "Common.SaveIpcUnavailable": "Yapılandırma IPC üzerinden kaydedilemedi. Servis çalışmıyor olabilir.",
 
-    "Prompt.WindowTitle": "SecureAppLocker",
+    "Prompt.WindowTitle": "AppLock by Biplop",
     "Prompt.Title": "Önce ana parolayı doğrulayın.",
     "Prompt.PasswordLabel": "Parola",
     "Prompt.PasswordPlaceholder": "Ana parolayı girin",
@@ -154,7 +154,7 @@
     "UsbKeys.RevokedMsg": "'{0}' USB anahtarı iptal edildi.",
     "UsbKeys.RegisterDialogDesc": "Seçilen USB sürücüye bu bilgisayarın donanım kimliği ve birim GUID'ine bağlı gizli bir 256-bit anahtar kaydı (.salkeys) eklenir. Diğer bilgisayarlardaki mevcut anahtarlar korunur.",
     "UsbKeys.RevokeDialogTitle": "USB Anahtarını İptal Et",
-    "UsbKeys.RevokeLegacyPrompt": "'{0}' USB anahtarı bu bilgisayarda iptal edilsin mi? Eski .salkey dosyasını yalnızca başka bir eski SecureAppLocker kurulumu kullanmıyorsa silin.",
+    "UsbKeys.RevokeLegacyPrompt": "'{0}' USB anahtarı bu bilgisayarda iptal edilsin mi? Eski .salkey dosyasını yalnızca başka bir eski SecureAppLocker / AppLock by Biplop kurulumu kullanmıyorsa silin.",
     "UsbKeys.DeleteLegacyCheck": "USB sürücüdeki eski .salkey dosyasını da sil",
     "UsbKeys.RevokeAction": "Yetkiyi Kaldır",
 
@@ -201,7 +201,7 @@
     "BackupLogs.ImportDialogTitle": "Yapılandırma Yedeğini İçe Aktar",
     "BackupLogs.ExportSuccess": "Yapılandırma {0} dosyasına dışa aktarıldı.",
     "BackupLogs.ExportFailed": "Yapılandırma dışa aktarılamadı: {0}",
-    "BackupLogs.InvalidBackup": "Seçilen dosya geçerli bir SecureAppLocker yedeği değil.",
+    "BackupLogs.InvalidBackup": "Seçilen dosya geçerli bir AppLock by Biplop yedeği değil.",
     "BackupLogs.ParseBackupFailed": "Seçilen yedek dosyası ayrıştırılamadı.",
     "BackupLogs.ImportSummaryFormat": "Korunan Uygulamalar: {0}\nSistem Sıkılaştırma: {1}\nGüvenilen Üst Süreçler: {2}\nGüvenilen Komutlar: {3}\nKilit Açma Modu: {4} ({5} dk, {6} ms)\n\nBirleştir, mevcut ayarlarınızı koruyarak eksik kuralları ekler. Tümünü Değiştir, mevcut kurallarınızın ve ayarlarınızın üzerine yazar. Ana parolanız ve kurtarma anahtarınız hiçbir zaman değiştirilmez.",
     "BackupLogs.MergeAction": "Birleştir",
@@ -245,7 +245,7 @@
     "Audit.Refreshed": "Denetim günlükleri yenilendi.",
 
     "Language.DisplayLanguage": "Arayüz Dili",
-    "Language.DisplayLanguageDesc": "SecureAppLocker Yöneticisi ve parola istemi için arayüz dilini seçin. Eksik çeviriler otomatik olarak İngilizceye döner.",
+    "Language.DisplayLanguageDesc": "AppLock by Biplop Yöneticisi ve parola istemi için arayüz dilini seçin. Eksik çeviriler otomatik olarak İngilizceye döner.",
     "Language.Reload": "Yeniden Yükle",
     "Language.CommunityTitle": "Topluluk Çevirileri",
     "Language.CommunityDesc": "Languages klasörüne tek bir JSON dosyası ekleyip Yeniden Yükle'ye tıklayarak yeni dil ekleyebilir veya mevcut çeviriyi özelleştirebilirsiniz. GitHub üzerinden katkılarınızı bekliyoruz.",
@@ -269,7 +269,7 @@
     "About.LinkIssues": "Sorun Bildir",
     "About.LinkWebsite": "Osman Onur Koç tarafından geliştirilen özgün proje (upstream)",
     "About.LicenseTitle": "Lisans",
-    "About.LicenseDesc": "SecureAppLocker, MIT Lisansı altında yayımlanan açık kaynaklı bir yazılımdır.",
+    "About.LicenseDesc": "AppLock by Biplop, Osman Onur Koç tarafından geliştirilen özgün SecureAppLocker temel alınarak MIT Lisansı altında yayımlanan açık kaynaklı bir yazılımdır.",
     "About.LinkLicense": "GitHub'da MIT Lisansını Görüntüle",
     "About.VersionFormat": "Sürüm {0}",
     "About.OpenReleaseFailed": "Sürüm sayfası açılamadı: {0}",

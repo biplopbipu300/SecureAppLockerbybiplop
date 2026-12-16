@@ -1,26 +1,32 @@
-; SecureAppLocker Windows installer (Inno Setup 6).
+; AppLock by Biplop Windows installer (Inno Setup 6.6 or later).
+; Internal names (install folder, service names, ProgramData folder,
+; registry key/value names, executable names) intentionally keep the
+; SecureAppLocker name so upgrades from earlier versions are in place.
 ;
 ; Build (from repo root, after `dotnet publish` of the four Windows
-; projects into .\publish\{Service,Manager,UI,RemoteAgent} and after
-; scripts\generate-icons.py has produced the icon assets):
+; projects into .\publish\Service, Manager, UI and RemoteAgent, and
+; after scripts\generate-icons.py has produced the icon assets):
 ;
-;   ISCC.exe /DMyAppVersion=1.1.0 installer\SecureAppLocker.iss
+;   ISCC.exe /DMyAppVersion=1.2.0 installer\SecureAppLocker.iss
 ;
 ; Optional defines:
-;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.1.0)
+;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.0)
 ;   /DPublishDir=<path>    publish output root (default ..\publish)
 ;   /DOutputDir=<path>     installer output dir (default installer\Output)
 ;
-; Silent deployment / enrollment (pairing code is one-time, 10-minute
-; expiry; it is never written to the setup log by this script):
+; There is no relay setup in the wizard: pair later in Manager, under
+; Protection, Remote Access. Silent deployment may enroll instead
+; (pairing code is one-time, 10-minute expiry; it is never written to
+; the setup log by this script). /ENROLL and /RELAYURL must be given
+; together; there is no default relay address:
 ;
-;   SecureAppLocker-Setup-1.1.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+;   SecureAppLocker-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
 ;       /RELAYURL=https://relay.example.com /ENROLL=<pairing-code>
 ;
 ; See docs\INSTALLER.md for the full deployment + test guide.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -29,10 +35,9 @@
   #define OutputDir "Output"
 #endif
 
-#define MyAppName "SecureAppLocker"
-; Placeholder until a publisher identity / code-signing certificate exists.
+#define MyAppName "AppLock by Biplop"
 ; An unsigned installer will trigger SmartScreen; see docs\INSTALLER.md.
-#define MyAppPublisher "SecureAppLocker (personal build)"
+#define MyAppPublisher "Biplop"
 #define ServiceExe "Service\SecureAppLocker.Service.exe"
 #define AgentExe "RemoteAgent\SecureAppLocker.RemoteAgent.exe"
 #define ManagerExe "Manager\SecureAppLocker.Manager.exe"
@@ -46,15 +51,18 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-; Fixed quad version: CI date versions (0.1.261212) exceed the 65535
-; per-part limit for Windows version resources.
-VersionInfoVersion=1.1.0.0
+; Quad version derived from MyAppVersion, which must stay x.y.z with
+; each part within the 65535 per-part limit for Windows version
+; resources.
+VersionInfoVersion={#MyAppVersion}.0
 VersionInfoProductName={#MyAppName}
 VersionInfoCompany={#MyAppPublisher}
 ; Fixed install dir under Program Files, deliberately not user-selectable:
 ; the SYSTEM services execute from here, so the folder must never be
-; writable by standard users. {autopf} = Program Files on x64.
-DefaultDirName={autopf}\{#MyAppName}
+; writable by standard users. The folder name is hardcoded (not derived
+; from the display name) so the AppLock by Biplop rebrand still upgrades
+; the existing SecureAppLocker folder in place.
+DefaultDirName={autopf}\SecureAppLocker
 DisableDirPage=yes
 UsePreviousAppDir=no
 DefaultGroupName={#MyAppName}
@@ -81,7 +89,7 @@ OutputBaseFilename=SecureAppLocker-Setup-{#MyAppVersion}
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a &desktop shortcut to SecureAppLocker Manager"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a &desktop shortcut to AppLock by Biplop Manager"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 
 [Dirs]
 Name: "{app}\Service"
@@ -104,19 +112,21 @@ Source: "{#PublishDir}\UI\*"; DestDir: "{app}\UI"; Excludes: "*.pdb"; Flags: rec
 Source: "{#PublishDir}\RemoteAgent\*"; DestDir: "{app}\RemoteAgent"; Excludes: "*.pdb"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
-Name: "{commonprograms}\{#MyAppName}\SecureAppLocker Manager"; Filename: "{app}\{#ManagerExe}"; WorkingDir: "{app}\Manager"; IconFilename: "{app}\{#ManagerExe}"; Comment: "Configure SecureAppLocker (administrator)"
-Name: "{commondesktop}\SecureAppLocker Manager"; Filename: "{app}\{#ManagerExe}"; WorkingDir: "{app}\Manager"; IconFilename: "{app}\{#ManagerExe}"; Tasks: desktopicon
+Name: "{commonprograms}\{#MyAppName}\AppLock by Biplop Manager"; Filename: "{app}\{#ManagerExe}"; WorkingDir: "{app}\Manager"; IconFilename: "{app}\{#ManagerExe}"; Comment: "Configure AppLock by Biplop (administrator)"
+Name: "{commondesktop}\AppLock by Biplop Manager"; Filename: "{app}\{#ManagerExe}"; WorkingDir: "{app}\Manager"; IconFilename: "{app}\{#ManagerExe}"; Tasks: desktopicon
 
 [Registry]
 ; UI companion (tray + password prompt + Ctrl+Alt+L hotkey) for every
 ; user at logon. The service enforces from boot; the prompt appears
 ; once a user session exists.
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SecureAppLockerUI"; ValueData: """{app}\{#UiExe}"""; Flags: uninsdeletevalue
-; "Run via SecureAppLocker" (Trusted Run): the UI already implements
+; "Run via AppLock by Biplop" (Trusted Run): the UI already implements
 ; --trusted-run <target> (password-verified one-time parent immunity),
-; so the installer only registers the Explorer verb. HKLM\Software\Classes
-; (not HKCR) so it applies machine-wide and uninstalls cleanly.
-Root: HKLM; Subkey: "Software\Classes\exefile\shell\SecureAppLockerTrustedRun"; ValueType: string; ValueName: ""; ValueData: "Run via SecureAppLocker"; Flags: uninsdeletekey
+; so the installer only registers the Explorer verb. The registry key
+; name keeps the old internal name; only the display value is rebranded.
+; HKLM\Software\Classes (not HKCR) so it applies machine-wide and
+; uninstalls cleanly.
+Root: HKLM; Subkey: "Software\Classes\exefile\shell\SecureAppLockerTrustedRun"; ValueType: string; ValueName: ""; ValueData: "Run via AppLock by Biplop"; Flags: uninsdeletekey
 Root: HKLM; Subkey: "Software\Classes\exefile\shell\SecureAppLockerTrustedRun"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#UiExe},0"
 Root: HKLM; Subkey: "Software\Classes\exefile\shell\SecureAppLockerTrustedRun\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#UiExe}"" --trusted-run ""%1"""
 
@@ -125,7 +135,7 @@ Root: HKLM; Subkey: "Software\Classes\exefile\shell\SecureAppLockerTrustedRun\co
 ; an interactive install. Services are already registered + started by
 ; CurStepChanged(ssPostInstall) before [Run] entries execute.
 Filename: "{app}\{#UiExe}"; Flags: nowait skipifsilent shellexec runasoriginaluser
-Filename: "{app}\{#ManagerExe}"; Description: "Open SecureAppLocker Manager to finish setup"; Flags: postinstall nowait skipifsilent shellexec
+Filename: "{app}\{#ManagerExe}"; Description: "Open AppLock by Biplop Manager to finish setup"; Flags: postinstall nowait skipifsilent shellexec
 
 [Code]
 const
@@ -133,7 +143,6 @@ const
   AgentServiceName = 'SecureAppLockerRemoteAgent';
 
 var
-  EnrollPage: TInputQueryWizardPage;
   ServicesFailed: Boolean;
 
 { ---------- small helpers ---------- }
@@ -176,7 +185,11 @@ begin
   Result := QueryService(Name) <> '';
 end;
 
-function ServiceIsStopped(const Name: String): Boolean;
+{ Numeric sc.exe STATE code for a service: 1 = stopped, 2 = start
+  pending, 4 = running. Returns 0 when the service does not exist
+  (empty query output) and -1 when the output cannot be parsed.
+  The state word in sc.exe output is localized, the code is not. }
+function ServiceStateCode(const Name: String): Integer;
 var
   Output: String;
   StatePos, I: Integer;
@@ -184,12 +197,10 @@ begin
   Output := QueryService(Name);
   if Output = '' then
   begin
-    Result := True;
+    Result := 0;
     Exit;
   end;
-  { Parse the numeric STATE code (1 = stopped): the state word in
-    sc.exe output is localized, the code is not. }
-  Result := False;
+  Result := -1;
   StatePos := Pos('STATE', Output);
   if StatePos > 0 then
   begin
@@ -197,7 +208,49 @@ begin
     while (I <= Length(Output)) and
           (not ((Output[I] >= '0') and (Output[I] <= '9'))) do
       Inc(I);
-    Result := (I <= Length(Output)) and (Output[I] = '1');
+    if I <= Length(Output) then
+    begin
+      Result := 0;
+      while (I <= Length(Output)) and
+            (Output[I] >= '0') and (Output[I] <= '9') do
+      begin
+        Result := Result * 10 + Ord(Output[I]) - Ord('0');
+        Inc(I);
+      end;
+    end;
+  end;
+end;
+
+function ServiceIsStopped(const Name: String): Boolean;
+var
+  Code: Integer;
+begin
+  Code := ServiceStateCode(Name);
+  { A nonexistent service (0) counts as stopped, as before. }
+  Result := (Code = 0) or (Code = 1);
+end;
+
+{ Poll (up to about 15 s) for a service to reach STATE 4 (RUNNING).
+  A stopped service keeps being polled, so the failure-recovery
+  restarts configured below get their chance; a nonexistent service
+  fails at once. }
+function WaitForServiceRunning(const Name: String): Boolean;
+var
+  Tries, Code: Integer;
+begin
+  Result := False;
+  for Tries := 0 to 30 do
+  begin
+    Code := ServiceStateCode(Name);
+    if Code = 4 then
+    begin
+      Result := True;
+      Exit;
+    end;
+    if Code = 0 then
+      Exit;
+    if Tries < 30 then
+      Sleep(500);
   end;
 end;
 
@@ -261,21 +314,50 @@ begin
         ResultCode)) or (ResultCode <> 0) then
       ServicesFailed := True;
   end;
-  RunTool(ScExe, 'description "' + Name + '" "' + Description + '"', ResultCode);
+  if (not RunTool(ScExe, 'description "' + Name + '" "' + Description + '"',
+        ResultCode)) or (ResultCode <> 0) then
+  begin
+    Log('Setting description for service ' + Name +
+        ' failed, sc exit code ' + IntToStr(ResultCode));
+    ServicesFailed := True;
+  end;
   { Restart on failure: 5 s, then 10 s, then 30 s; failure counter
     resets after a day. failureflag=1 also applies recovery actions
     when the service stops with a non-zero exit code (not only on
     crash), which is what we want for a watchdog. }
-  RunTool(ScExe, 'failure "' + Name +
-    '" reset= 86400 actions= restart/5000/restart/10000/restart/30000',
-    ResultCode);
-  RunTool(ScExe, 'failureflag "' + Name + '" 1', ResultCode);
-  if (not RunTool(ScExe, 'start "' + Name + '"', ResultCode)) or
-     ((ResultCode <> 0) and (ResultCode <> 1056)) then { 1056 = already running }
+  if (not RunTool(ScExe, 'failure "' + Name +
+        '" reset= 86400 actions= restart/5000/restart/10000/restart/30000',
+        ResultCode)) or (ResultCode <> 0) then
   begin
-    Log('Service ' + Name + ' failed to start, sc exit code ' +
-        IntToStr(ResultCode));
+    Log('Setting failure actions for service ' + Name +
+        ' failed, sc exit code ' + IntToStr(ResultCode));
     ServicesFailed := True;
+  end;
+  if (not RunTool(ScExe, 'failureflag "' + Name + '" 1', ResultCode)) or
+     (ResultCode <> 0) then
+  begin
+    Log('Setting failure flag for service ' + Name +
+        ' failed, sc exit code ' + IntToStr(ResultCode));
+    ServicesFailed := True;
+  end;
+  if not RunTool(ScExe, 'start "' + Name + '"', ResultCode) then
+  begin
+    Log('Could not launch sc.exe to start service ' + Name);
+    ServicesFailed := True;
+  end
+  else
+  begin
+    if (ResultCode <> 0) and (ResultCode <> 1056) then { 1056 = already running }
+      Log('sc start for service ' + Name + ' exited with ' +
+          IntToStr(ResultCode) + '; waiting to see if it reaches RUNNING');
+    { sc start returning is not proof the service stayed up: it can
+      accept the start and exit a moment later. Only STATE 4
+      (RUNNING) within about 15 s counts as started. }
+    if not WaitForServiceRunning(Name) then
+    begin
+      Log('Service ' + Name + ' did not reach RUNNING state');
+      ServicesFailed := True;
+    end;
   end;
 end;
 
@@ -308,7 +390,13 @@ begin
         '; the service re-applies ACLs at startup as a backstop');
 end;
 
-{ ---------- enrollment (/ENROLL, /RELAYURL, wizard page) ---------- }
+{ ---------- enrollment (silent /ENROLL + /RELAYURL only) ---------- }
+
+{ No relay setup in the wizard: interactive installs pair later in
+  Manager. Enrollment at install time happens only when both
+  /ENROLL and /RELAYURL are passed (silent deployment); there is no
+  default relay address, and no enrollment file is written when
+  /ENROLL is absent. }
 
 function JsonEscape(const S: String): String;
 var
@@ -326,94 +414,521 @@ begin
   end;
 end;
 
-procedure WriteEnrollment(const RelayUrl, PairingCode: String);
+function IsAlphaNumChar(const C: Char): Boolean;
+begin
+  Result := ((C >= '0') and (C <= '9')) or
+            ((C >= 'A') and (C <= 'Z')) or
+            ((C >= 'a') and (C <= 'z'));
+end;
+
+{ Extract the first XXXX-XXXX code (alphanumeric, as issued by the
+  relay and as Manager accepts) from the raw value, so a pasted
+  "Pairing code: abcd-1234" block works, and uppercase it. Returns
+  False when no such pattern is present. }
+function NormalizePairingCode(const Raw: String;
+  var Normalized: String): Boolean;
 var
-  DataDir, Path, Json: String;
-  Lines: TArrayOfString;
+  I, J: Integer;
+  Matches: Boolean;
 begin
-  DataDir := ExpandConstant('{commonappdata}\SecureAppLocker');
-  Path := DataDir + '\remote-agent.json';
-  { A relay URL alone must not unpair an already-paired PC, so only
-    write when a pairing code is supplied, or when no enrollment file
-    exists yet. A supplied code intentionally re-pairs: the agent
-    redeems it, stores the new DPAPI-protected credential, and clears
-    the code from this file. The code itself is never logged. }
-  if (PairingCode = '') and FileExists(Path) then
+  Result := False;
+  Normalized := '';
+  if Length(Raw) < 9 then
     Exit;
-  ForceDirectories(DataDir);
-  Json := '{' + #13#10 +
-    '  "relayUrl": "' + JsonEscape(RelayUrl) + '",' + #13#10 +
-    '  "pairingCode": "' + JsonEscape(PairingCode) + '",' + #13#10 +
-    '  "deviceName": "' + JsonEscape(GetComputerNameString) + '"' + #13#10 +
-    '}' + #13#10;
-  SetArrayLength(Lines, 1);
-  Lines[0] := Json;
-  if SaveStringsToUTF8File(Path, Lines, False) then
-    Log('Enrollment file written (relay pairing ' +
-        'will be attempted by the Remote Agent)')
-  else
-    Log('WARNING: could not write enrollment file ' + Path);
+  for I := 1 to Length(Raw) - 8 do
+  begin
+    if Raw[I + 4] = '-' then
+    begin
+      Matches := True;
+      for J := 0 to 8 do
+        if (J <> 4) and (not IsAlphaNumChar(Raw[I + J])) then
+          Matches := False;
+      if Matches then
+      begin
+        Normalized := Uppercase(Copy(Raw, I, 9));
+        Result := True;
+        Exit;
+      end;
+    end;
+  end;
 end;
 
-function ParamOrPageValue(const ParamName: String; PageIndex: Integer): String;
+function IsValidPort(const S: String): Boolean;
+var
+  I, Value: Integer;
 begin
-  { Command-line parameters win over wizard fields, so silent and
-    interactive-with-params installs behave identically. }
-  Result := Trim(ExpandConstant('{param:' + ParamName + '|}'));
-  if (Result = '') and (EnrollPage <> nil) then
-    Result := Trim(EnrollPage.Values[PageIndex]);
+  Result := False;
+  if (Length(S) = 0) or (Length(S) > 5) then
+    Exit;
+  for I := 1 to Length(S) do
+    if (S[I] < '0') or (S[I] > '9') then
+      Exit;
+  Value := StrToIntDef(S, 0);
+  Result := (Value >= 1) and (Value <= 65535);
 end;
 
-{ ---------- wizard ---------- }
-
-procedure InitializeWizard;
+function IsValidIPv4(const S: String): Boolean;
+var
+  I, Parts, PartValue, PartLength: Integer;
 begin
-  EnrollPage := CreateInputQueryPage(wpSelectTasks,
-    'Remote Access (optional)',
-    'Pair this PC with your SecureAppLocker web app',
-    'Generate a one-time pairing code in the web app (Pair device), ' +
-    'then enter the code here (relay address is prefilled). Leave the code blank ' +
-    'to skip — you can pair later in Manager > Protection > Remote Access.');
-  EnrollPage.Add('Relay address (e.g. https://relay.example.com):', False);
-  EnrollPage.Add('One-time pairing code:', True);
-  EnrollPage.Values[0] := ExpandConstant('{param:RELAYURL|https://applockbybiplop.biplopbipu300.workers.dev}');
-  EnrollPage.Values[1] := ExpandConstant('{param:ENROLL|}');
+  Result := False;
+  Parts := 1;
+  PartValue := 0;
+  PartLength := 0;
+  for I := 1 to Length(S) do
+  begin
+    if S[I] = '.' then
+    begin
+      if (PartLength = 0) or (PartValue > 255) then
+        Exit;
+      Inc(Parts);
+      PartValue := 0;
+      PartLength := 0;
+    end
+    else if (S[I] >= '0') and (S[I] <= '9') then
+    begin
+      PartValue := PartValue * 10 + Ord(S[I]) - Ord('0');
+      Inc(PartLength);
+      if PartLength > 3 then
+        Exit;
+    end
+    else
+      Exit;
+  end;
+  Result := (Parts = 4) and (PartLength > 0) and (PartValue <= 255);
+end;
+
+function IsLoopbackHost(const HostLower: String): Boolean;
+begin
+  Result := (HostLower = 'localhost') or (HostLower = '::1') or
+            ((Pos('127.', HostLower) = 1) and IsValidIPv4(HostLower));
+end;
+
+function IsValidHostName(const HostLower: String): Boolean;
+var
+  I: Integer;
+  NumericDotsOnly: Boolean;
+begin
+  Result := False;
+  if Length(HostLower) = 0 then
+    Exit;
+  if (not IsAlphaNumChar(HostLower[1])) or
+     (not IsAlphaNumChar(HostLower[Length(HostLower)])) then
+    Exit;
+  if Pos('..', HostLower) > 0 then
+    Exit;
+  NumericDotsOnly := True;
+  for I := 1 to Length(HostLower) do
+  begin
+    if (not IsAlphaNumChar(HostLower[I])) and (HostLower[I] <> '-') and
+       (HostLower[I] <> '.') and (HostLower[I] <> '_') then
+      Exit;
+    if ((HostLower[I] < '0') or (HostLower[I] > '9')) and
+       (HostLower[I] <> '.') then
+      NumericDotsOnly := False;
+  end;
+  { A digits-and-dots host must be a real IPv4 address. }
+  if NumericDotsOnly and (not IsValidIPv4(HostLower)) then
+    Exit;
+  Result := True;
 end;
 
 function IsValidRelayUrl(const Url: String): Boolean;
 var
-  Lower: String;
+  T, Lower, Rest, HostPort, Host, Port: String;
+  I, SlashPos, ColonPos, BracketPos: Integer;
+  IsHttps: Boolean;
 begin
   { https anywhere, http only on loopback (dev relay). The pairing
     code and later the device credential / unlock passwords transit
-    this address, so plain http to a remote host is refused. }
-  Lower := Lowercase(Trim(Url));
-  Result := ((Pos('https://', Lower) = 1) and (Pos('@', Lower) = 0)) or
-            (Pos('http://localhost/', Lower) = 1) or
-            (Lower = 'http://localhost') or
-            (Pos('http://localhost:', Lower) = 1) or
-            (Pos('http://127.0.0.1/', Lower) = 1) or
-            (Lower = 'http://127.0.0.1') or
-            (Pos('http://127.0.0.1:', Lower) = 1);
+    this address, so plain http to a remote host is refused. The
+    host must be present, and spaces, query, fragment and userinfo
+    are all rejected. }
+  Result := False;
+  T := Trim(Url);
+  Lower := Lowercase(T);
+  for I := 1 to Length(T) do
+    if (Ord(T[I]) <= 32) or (T[I] = '"') or (T[I] = '\') or
+       (T[I] = '<') or (T[I] = '>') or (T[I] = '?') or
+       (T[I] = '#') or (T[I] = '@') then
+      Exit;
+  if Pos('https://', Lower) = 1 then
+  begin
+    IsHttps := True;
+    Rest := Copy(T, 9, Length(T));
+  end
+  else if Pos('http://', Lower) = 1 then
+  begin
+    IsHttps := False;
+    Rest := Copy(T, 8, Length(T));
+  end
+  else
+    Exit;
+  SlashPos := Pos('/', Rest);
+  if SlashPos > 0 then
+    HostPort := Copy(Rest, 1, SlashPos - 1)
+  else
+    HostPort := Rest;
+  if HostPort = '' then
+    Exit;
+  Port := '';
+  if HostPort[1] = '[' then
+  begin
+    { Bracketed IPv6 host, e.g. http://[::1]:8080 }
+    BracketPos := Pos(']', HostPort);
+    if BracketPos <= 2 then
+      Exit;
+    Host := Copy(HostPort, 2, BracketPos - 2);
+    if Pos(':', Host) = 0 then
+      Exit;
+    for I := 1 to Length(Host) do
+      if (not IsAlphaNumChar(Host[I])) and (Host[I] <> ':') and
+         (Host[I] <> '.') then
+        Exit;
+    if BracketPos < Length(HostPort) then
+    begin
+      if HostPort[BracketPos + 1] <> ':' then
+        Exit;
+      Port := Copy(HostPort, BracketPos + 2, Length(HostPort));
+      if not IsValidPort(Port) then
+        Exit;
+    end;
+  end
+  else
+  begin
+    ColonPos := Pos(':', HostPort);
+    if ColonPos > 0 then
+    begin
+      Host := Copy(HostPort, 1, ColonPos - 1);
+      Port := Copy(HostPort, ColonPos + 1, Length(HostPort));
+      if not IsValidPort(Port) then
+        Exit;
+    end
+    else
+      Host := HostPort;
+    if not IsValidHostName(Lowercase(Host)) then
+      Exit;
+  end;
+  if Host = '' then
+    Exit;
+  if IsHttps then
+    Result := True
+  else
+    Result := IsLoopbackHost(Lowercase(Host));
 end;
 
-function NextButtonClick(CurPageID: Integer): Boolean;
+function NormalizeRelayUrl(const Url: String): String;
+begin
+  Result := Trim(Url);
+  while (Length(Result) > 1) and (Result[Length(Result)] = '/') do
+    Result := Copy(Result, 1, Length(Result) - 1);
+end;
+
+{ Replace the string value of every top-level "Key" entry in a JSON
+  object, leaving all other content untouched. Found reports whether
+  the key was present. Returns False when the JSON is malformed or
+  the key holds a non-string value, in which case the caller must
+  not write the result over the existing file. }
+function ReplaceJsonStringValues(var Json: String;
+  const Key, Value: String; var Found: Boolean): Boolean;
 var
-  RelayUrl, PairingCode: String;
+  I, J, Depth, StrStart, StrEnd, ValueStart, ValueEnd: Integer;
+  EscapedValue, Content: String;
+  Escaped, IsKey, TopClosed: Boolean;
 begin
   Result := True;
-  if (EnrollPage <> nil) and (CurPageID = EnrollPage.ID) then
+  Found := False;
+  EscapedValue := JsonEscape(Value);
+  I := 1;
+  Depth := 0;
+  TopClosed := False;
+  while I <= Length(Json) do
   begin
-    RelayUrl := Trim(EnrollPage.Values[0]);
-    PairingCode := Trim(EnrollPage.Values[1]);
-    if (PairingCode <> '') and (not IsValidRelayUrl(RelayUrl)) then
+    if TopClosed and (Ord(Json[I]) > 32) then
     begin
-      MsgBox('Enter the relay address (starting with https://) ' +
-             'together with the pairing code, or clear the code to ' +
-             'pair later from Manager.', mbError, MB_OK);
       Result := False;
+      Exit;
+    end;
+    if Json[I] = '"' then
+    begin
+      StrStart := I;
+      Inc(I);
+      Escaped := False;
+      StrEnd := 0;
+      while (I <= Length(Json)) and (StrEnd = 0) do
+      begin
+        if Escaped then
+          Escaped := False
+        else if Json[I] = '\' then
+          Escaped := True
+        else if Json[I] = '"' then
+          StrEnd := I;
+        Inc(I);
+      end;
+      if StrEnd = 0 then
+      begin
+        Result := False;
+        Exit;
+      end;
+      IsKey := False;
+      J := I;
+      if Depth = 1 then
+      begin
+        Content := Copy(Json, StrStart + 1, StrEnd - StrStart - 1);
+        if Content = Key then
+        begin
+          while (J <= Length(Json)) and (Ord(Json[J]) <= 32) do
+            Inc(J);
+          if (J <= Length(Json)) and (Json[J] = ':') then
+            IsKey := True;
+        end;
+      end;
+      if IsKey then
+      begin
+        Inc(J);
+        while (J <= Length(Json)) and (Ord(Json[J]) <= 32) do
+          Inc(J);
+        if (J > Length(Json)) or (Json[J] <> '"') then
+        begin
+          Result := False;
+          Exit;
+        end;
+        ValueStart := J;
+        Inc(J);
+        Escaped := False;
+        ValueEnd := 0;
+        while (J <= Length(Json)) and (ValueEnd = 0) do
+        begin
+          if Escaped then
+            Escaped := False
+          else if Json[J] = '\' then
+            Escaped := True
+          else if Json[J] = '"' then
+            ValueEnd := J;
+          Inc(J);
+        end;
+        if ValueEnd = 0 then
+        begin
+          Result := False;
+          Exit;
+        end;
+        Json := Copy(Json, 1, ValueStart) + EscapedValue +
+                Copy(Json, ValueEnd, Length(Json));
+        Found := True;
+        I := ValueStart + Length(EscapedValue) + 2;
+      end;
+    end
+    else
+    begin
+      if (Json[I] = '{') or (Json[I] = '[') then
+        Inc(Depth)
+      else if (Json[I] = '}') or (Json[I] = ']') then
+      begin
+        Dec(Depth);
+        if Depth < 0 then
+        begin
+          Result := False;
+          Exit;
+        end;
+        if Depth = 0 then
+          TopClosed := True;
+      end;
+      Inc(I);
     end;
   end;
+  if Depth <> 0 then
+    Result := False;
+end;
+
+{ Insert missing relayUrl / pairingCode entries just before the
+  closing brace of a JSON object the caller has already checked.
+  Existing entries are left exactly as they are. }
+function InsertJsonStringValues(var Json: String;
+  const RelayUrl, PairingCode: String;
+  const NeedRelay, NeedCode: Boolean): Boolean;
+var
+  ClosePos, I: Integer;
+  Insertion: String;
+  EmptyObject: Boolean;
+begin
+  Result := False;
+  if (not NeedRelay) and (not NeedCode) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  ClosePos := Length(Json);
+  while (ClosePos > 0) and (Ord(Json[ClosePos]) <= 32) do
+    Dec(ClosePos);
+  if (ClosePos = 0) or (Json[ClosePos] <> '}') then
+    Exit;
+  EmptyObject := True;
+  for I := 1 to ClosePos - 1 do
+    if (Json[I] <> '{') and (Ord(Json[I]) > 32) then
+      EmptyObject := False;
+  Insertion := '';
+  if not EmptyObject then
+    Insertion := ',' + #13#10;
+  if NeedRelay then
+    Insertion := Insertion + '  "relayUrl": "' +
+                 JsonEscape(RelayUrl) + '"';
+  if NeedRelay and NeedCode then
+    Insertion := Insertion + ',' + #13#10;
+  if NeedCode then
+    Insertion := Insertion + '  "pairingCode": "' +
+                 JsonEscape(PairingCode) + '"';
+  Insertion := Insertion + #13#10;
+  Json := Copy(Json, 1, ClosePos - 1) + Insertion +
+          Copy(Json, ClosePos, Length(Json));
+  Result := True;
+end;
+
+{ Write the enrollment file for a supplied pairing code. When a
+  file already exists (possibly already paired), only its relayUrl
+  and pairingCode values are replaced or inserted; deviceId,
+  credentialProtected, relayPublicKeyPem and every other field are
+  preserved, so re-pairing never destroys the stored credential
+  before the agent redeems the new code. If the existing file
+  cannot be merged safely it is left unchanged. The new content
+  goes to a temporary file first and is moved into place, so a
+  failed write does not truncate the existing file. Returns False
+  with ErrorMsg set on any failure; the caller surfaces it. The
+  pairing code itself is never logged. }
+function WriteEnrollment(const RelayUrl, PairingCode: String;
+  var ErrorMsg: String): Boolean;
+var
+  DataDir, Path, TmpPath, Json, Existing: String;
+  Lines: TArrayOfString;
+  I, FirstPos, LastPos, PrevPos: Integer;
+  FoundRelay, FoundCode, Fresh: Boolean;
+begin
+  Result := False;
+  ErrorMsg := '';
+  DataDir := ExpandConstant('{commonappdata}\SecureAppLocker');
+  Path := DataDir + '\remote-agent.json';
+  TmpPath := Path + '.tmp';
+  ForceDirectories(DataDir);
+  Fresh := True;
+  Json := '';
+  if FileExists(Path) then
+  begin
+    if not LoadStringsFromFile(Path, Lines) then
+    begin
+      ErrorMsg := 'Remote pairing was not set up: the existing ' +
+        'enrollment file could not be read, so it was left ' +
+        'unchanged. Pair later in Manager under Protection, ' +
+        'Remote Access.';
+      Log('Enrollment failed: could not read existing ' + Path);
+      Exit;
+    end;
+    Existing := '';
+    for I := 0 to GetArrayLength(Lines) - 1 do
+    begin
+      if I > 0 then
+        Existing := Existing + #13#10;
+      Existing := Existing + Lines[I];
+    end;
+    if Trim(Existing) <> '' then
+    begin
+      Fresh := False;
+      FirstPos := 1;
+      while (FirstPos <= Length(Existing)) and
+            (Ord(Existing[FirstPos]) <= 32) do
+        Inc(FirstPos);
+      LastPos := Length(Existing);
+      while (LastPos > 0) and (Ord(Existing[LastPos]) <= 32) do
+        Dec(LastPos);
+      PrevPos := LastPos - 1;
+      while (PrevPos > 0) and (Ord(Existing[PrevPos]) <= 32) do
+        Dec(PrevPos);
+      Json := Existing;
+      if (Existing[FirstPos] <> '{') or (Existing[LastPos] <> '}') or
+         ((PrevPos > 0) and (Existing[PrevPos] = ',')) or
+         (not ReplaceJsonStringValues(Json, 'relayUrl', RelayUrl,
+              FoundRelay)) or
+         (not ReplaceJsonStringValues(Json, 'pairingCode', PairingCode,
+              FoundCode)) or
+         (not InsertJsonStringValues(Json, RelayUrl, PairingCode,
+              not FoundRelay, not FoundCode)) then
+      begin
+        ErrorMsg := 'Remote pairing was not set up: the existing ' +
+          'enrollment file could not be updated safely, so it was ' +
+          'left unchanged. Pair later in Manager under Protection, ' +
+          'Remote Access.';
+        Log('Enrollment failed: existing ' + Path +
+            ' could not be merged safely; left unchanged');
+        Exit;
+      end;
+    end;
+  end;
+  if Fresh then
+    Json := '{' + #13#10 +
+      '  "relayUrl": "' + JsonEscape(RelayUrl) + '",' + #13#10 +
+      '  "pairingCode": "' + JsonEscape(PairingCode) + '",' + #13#10 +
+      '  "deviceName": "' + JsonEscape(GetComputerNameString) + '"' + #13#10 +
+      '}' + #13#10;
+  SetArrayLength(Lines, 1);
+  Lines[0] := Json;
+  if not SaveStringsToUTF8File(TmpPath, Lines, False) then
+  begin
+    ErrorMsg := 'Remote pairing was not set up: the enrollment ' +
+      'file could not be written. Pair later in Manager under ' +
+      'Protection, Remote Access.';
+    Log('Enrollment failed: could not write ' + TmpPath);
+    DeleteFile(TmpPath);
+    Exit;
+  end;
+  if FileExists(Path) and (not DeleteFile(Path)) then
+  begin
+    ErrorMsg := 'Remote pairing was not set up: the existing ' +
+      'enrollment file could not be replaced, so it was left ' +
+      'unchanged. Pair later in Manager under Protection, ' +
+      'Remote Access.';
+    Log('Enrollment failed: could not replace ' + Path);
+    DeleteFile(TmpPath);
+    Exit;
+  end;
+  if not RenameFile(TmpPath, Path) then
+  begin
+    if FileCopy(TmpPath, Path, False) then
+      DeleteFile(TmpPath)
+    else
+    begin
+      ErrorMsg := 'Remote pairing was not set up: the enrollment ' +
+        'file could not be written. Pair later in Manager under ' +
+        'Protection, Remote Access.';
+      Log('Enrollment failed: could not move ' + TmpPath +
+          ' into place as ' + Path);
+      Exit;
+    end;
+  end;
+  Log('Enrollment file written (relay pairing will be attempted ' +
+      'by the Remote Agent)');
+  Result := True;
+end;
+
+{ Upgrades from the SecureAppLocker-branded versions leave their
+  Start Menu folder behind. Remove its shortcuts, and the folder
+  itself only if nothing else is in it. }
+procedure RemoveOldStartMenuShortcuts;
+var
+  Folder: String;
+  FindRec: TFindRec;
+begin
+  Folder := ExpandConstant('{commonprograms}\SecureAppLocker');
+  if not DirExists(Folder) then
+    Exit;
+  if FindFirst(Folder + '\*.lnk', FindRec) then
+  begin
+    try
+      repeat
+        DeleteFile(Folder + '\' + FindRec.Name);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  RemoveDir(Folder);
 end;
 
 { ---------- install / upgrade sequencing ---------- }
@@ -425,10 +940,10 @@ begin
     running binaries are never locked. RemoteAgent first (it depends
     on the main service's command pipe), then the watchdog. }
   if not StopServiceAndWait(AgentServiceName) then
-    Result := 'The SecureAppLocker Remote Agent service did not stop. ' +
+    Result := 'The AppLock by Biplop Remote Agent service did not stop. ' +
               'Stop it manually (services.msc) and run setup again.';
   if (Result = '') and (not StopServiceAndWait(ServiceName)) then
-    Result := 'The SecureAppLocker service did not stop. ' +
+    Result := 'The AppLock by Biplop service did not stop. ' +
               'Stop it manually (services.msc) and run setup again.';
   if Result = '' then
   begin
@@ -443,54 +958,91 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  RelayUrl, PairingCode: String;
+  RelayUrl, PairingCode, NormalizedCode, EnrollmentError: String;
 begin
   if CurStep = ssPostInstall then
   begin
     ServicesFailed := False;
+    EnrollmentError := '';
+    RemoveOldStartMenuShortcuts;
     ApplyDataFolderAcls;
-    RelayUrl := ParamOrPageValue('RELAYURL', 0);
-    PairingCode := ParamOrPageValue('ENROLL', 1);
-    if (PairingCode <> '') and (not IsValidRelayUrl(RelayUrl)) then
+    { Enrollment only from /ENROLL + /RELAYURL together; no wizard
+      page and no default relay. Without /ENROLL nothing is written
+      and any existing pairing is left exactly as it is. Failures
+      are collected and surfaced after the services are configured,
+      so a bad pairing parameter never leaves the PC unprotected. }
+    RelayUrl := Trim(ExpandConstant('{param:RELAYURL|}'));
+    PairingCode := Trim(ExpandConstant('{param:ENROLL|}'));
+    if (RelayUrl = '') and (PairingCode <> '') then
+      EnrollmentError := 'Remote pairing was not set up: /ENROLL ' +
+        'requires /RELAYURL as well (there is no default relay ' +
+        'address). Pair later in Manager under Protection, ' +
+        'Remote Access.'
+    else if (PairingCode = '') and (RelayUrl <> '') then
+      EnrollmentError := 'Remote pairing was not set up: /RELAYURL ' +
+        'requires /ENROLL as well. Pair later in Manager under ' +
+        'Protection, Remote Access.'
+    else if PairingCode <> '' then
     begin
-      { Silent installs never see the wizard validation; never write
-        a pairing code destined for a non-https relay. }
-      Log('Enrollment skipped: relay address is not https (or loopback http).');
-      if not WizardSilent then
-        MsgBox('Remote pairing was skipped: the relay address must ' +
-               'start with https://. You can pair later in Manager.',
-               mbError, MB_OK);
-    end
-    else if (RelayUrl <> '') or (PairingCode <> '') then
-      WriteEnrollment(RelayUrl, PairingCode);
+      if not IsValidRelayUrl(RelayUrl) then
+        EnrollmentError := 'Remote pairing was not set up: the ' +
+          'relay address must be a valid https:// address (http ' +
+          'is allowed only on loopback), with no userinfo, query ' +
+          'or fragment. Pair later in Manager under Protection, ' +
+          'Remote Access.'
+      else if not NormalizePairingCode(PairingCode, NormalizedCode) then
+        EnrollmentError := 'Remote pairing was not set up: the ' +
+          'pairing code must be in XXXX-XXXX format. Pair later ' +
+          'in Manager under Protection, Remote Access.'
+      else
+        WriteEnrollment(NormalizeRelayUrl(RelayUrl), NormalizedCode,
+          EnrollmentError);
+    end;
+    if EnrollmentError <> '' then
+      Log('Enrollment not completed: ' + EnrollmentError);
     { ACLs again after writing the enrollment file, so the pairing
       code is never sitting in a folder with inherited permissions. }
     ApplyDataFolderAcls;
-    ConfigureService(ServiceName, 'SecureAppLocker Service',
-      'SecureAppLocker background watchdog: enforces application locking.',
+    ConfigureService(ServiceName, 'AppLock by Biplop Service',
+      'AppLock by Biplop background watchdog: enforces application locking.',
       '{#ServiceExe}');
-    ConfigureService(AgentServiceName, 'SecureAppLocker Remote Agent',
-      'SecureAppLocker remote agent: outbound relay connection for ' +
+    ConfigureService(AgentServiceName, 'AppLock by Biplop Remote Agent',
+      'AppLock by Biplop remote agent: outbound relay connection for ' +
       'remote lock/unlock. No inbound ports.',
       '{#AgentExe}');
-    if ServicesFailed and WizardSilent then
+    if WizardSilent then
+    begin
       { Silent deployment must not report success when the services
-        are not running. }
-      RaiseException('SecureAppLocker services could not be ' +
-        'registered or started. See the setup log.')
-    else if ServicesFailed then
-      MsgBox('SecureAppLocker was installed, but a Windows service ' +
-             'could not be registered or started. Re-running setup ' +
-             '(repair) usually fixes this; see docs\INSTALLER.md ' +
-             'troubleshooting.', mbError, MB_OK);
+        are not running or a requested enrollment failed. }
+      if ServicesFailed and (EnrollmentError <> '') then
+        RaiseException('AppLock by Biplop services could not be ' +
+          'registered or started, and remote pairing was not set ' +
+          'up. See the setup log.')
+      else if ServicesFailed then
+        RaiseException('AppLock by Biplop services could not be ' +
+          'registered or started. See the setup log.')
+      else if EnrollmentError <> '' then
+        RaiseException(EnrollmentError);
+    end
+    else
+    begin
+      if ServicesFailed then
+        MsgBox('AppLock by Biplop was installed, but a Windows ' +
+               'service could not be registered or started. ' +
+               'Re-running setup (repair) usually fixes this; see ' +
+               'docs\INSTALLER.md troubleshooting.', mbError, MB_OK);
+      if EnrollmentError <> '' then
+        MsgBox(EnrollmentError, mbError, MB_OK);
+    end;
   end;
 end;
 
 { ---------- uninstall ---------- }
 
-{ Uninstall requires the master password (verified against the
-  PBKDF2 hash by the service binary itself). Silent uninstall must
-  pass /UNINSTALLPASSWORD=<password>. An administrator can always
+{ Uninstall requires the master password or recovery code
+  (verified against the PBKDF2 hash by the service binary itself,
+  via its --verify-uninstall helper). Silent uninstall must pass
+  /UNINSTALLPASSWORD=<password>. An administrator can always
   bypass this by deleting files manually; the guard stops casual
   removal by other users of the PC. }
 function VerifyUninstallPassword(const Password: String): Boolean;
@@ -523,7 +1075,7 @@ begin
   begin
     Result := VerifyUninstallPassword(Password);
     if not Result then
-      Log('Uninstall blocked: wrong master password (silent).');
+      Log('Uninstall blocked: wrong master password or recovery code (silent).');
     Exit;
   end;
   if UninstallSilent then
@@ -537,18 +1089,16 @@ begin
   end;
   for Attempt := 1 to 3 do
   begin
-    Form := CreateCustomForm();
+    Form := CreateCustomForm(ScaleX(360), ScaleY(130), False, False);
     try
-      Form.Caption := 'SecureAppLocker Uninstall';
-      Form.ClientWidth := ScaleX(360);
-      Form.ClientHeight := ScaleY(130);
+      Form.Caption := 'AppLock by Biplop Uninstall';
       Label1 := TNewStaticText.Create(Form);
       Label1.Parent := Form;
       Label1.Left := ScaleX(16);
       Label1.Top := ScaleY(16);
       Label1.Width := ScaleX(328);
       Label1.WordWrap := True;
-      Label1.Caption := 'Enter the SecureAppLocker master password to uninstall:';
+      Label1.Caption := 'Enter the AppLock by Biplop master password or recovery code to uninstall:';
       PasswordEdit := TPasswordEdit.Create(Form);
       PasswordEdit.Parent := Form;
       PasswordEdit.Left := ScaleX(16);
@@ -580,7 +1130,7 @@ begin
       Result := True;
       Exit;
     end;
-    MsgBox('Wrong master password. Uninstall blocked.', mbError, MB_OK);
+    MsgBox('Wrong master password or recovery code. Uninstall blocked.', mbError, MB_OK);
   end;
 end;
 
@@ -610,7 +1160,7 @@ begin
     DataDir := ExpandConstant('{commonappdata}\SecureAppLocker');
     Purge := ExpandConstant('{param:PURGE|}') <> '';
     if (not Purge) and (not UninstallSilent) and DirExists(DataDir) then
-      Purge := MsgBox('Also delete SecureAppLocker settings, master-' +
+      Purge := MsgBox('Also delete AppLock by Biplop settings, master-' +
         'password data, pairing and audit logs in ' + DataDir + '?' +
         Chr(13) + Chr(10) + Chr(13) + Chr(10) + 'Choose No to keep them for a future reinstall.',
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;

@@ -1,5 +1,5 @@
 {
-  "description": "SecureAppLocker relay on Cloudflare Workers + Durable Objects (free tier, no card).",
+  "description": "AppLock by Biplop relay on Cloudflare Workers + Durable Objects (free tier, no card).",
   "devDependencies": {
     "wrangler": "^4.0.0"
   },
@@ -16,5 +16,5 @@
     "test": "node test/relay.test.mjs && node test/pwa.test.mjs"
   },
   "type": "module",
-  "version": "1.1.0"
+  "version": "1.2.0"
 }

@@ -4,11 +4,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Company>Osman Onur Koç</Company>
-    <Product>SecureAppLocker Remote Agent</Product>
-    <AssemblyTitle>SecureAppLocker Remote Agent</AssemblyTitle>
-    <Description>Outbound relay connection for remote lock/unlock; no inbound ports</Description>
-    <Copyright>www.osmanonurkoc.com</Copyright>
+    <Company>Biplop</Company>
+    <Product>AppLock by Biplop Remote Agent</Product>
+    <AssemblyTitle>AppLock by Biplop Remote Agent</AssemblyTitle>
+    <Description>Outbound relay connection for AppLock by Biplop remote lock/unlock; no inbound ports</Description>
+    <Copyright>Biplop. Based on SecureAppLocker by Osman Onur Koç (MIT License).</Copyright>
   </PropertyGroup>
 
   <ItemGroup>

@@ -148,9 +148,19 @@ namespace SecureAppLocker.UI
 						}
 					}
 				}
-				catch (UnauthorizedAccessException)
+				catch (UnauthorizedAccessException ex)
 				{
-					return;
+					// Another instance/session may own the pipe name
+					// right now (upgrade overlap, fast user switch).
+					// Retry instead of dying permanently: prompts and
+					// tray pushes must recover on their own.
+					try
+					{
+						File.AppendAllText(CrashLogPath(),
+							$"[{DateTime.Now}] Trigger pipe unavailable, retrying: {ex.Message}\n");
+					}
+					catch { }
+					await Task.Delay(2000);
 				}
 				catch (Exception ex)
 				{
