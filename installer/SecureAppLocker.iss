@@ -7,10 +7,10 @@
 ; projects into .\publish\Service, Manager, UI and RemoteAgent, and
 ; after scripts\generate-icons.py has produced the icon assets):
 ;
-;   ISCC.exe /DMyAppVersion=1.2.2 installer\SecureAppLocker.iss
+;   ISCC.exe /DMyAppVersion=1.2.3 installer\SecureAppLocker.iss
 ;
 ; Optional defines:
-;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.2)
+;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.3)
 ;   /DPublishDir=<path>    publish output root (default ..\publish)
 ;   /DOutputDir=<path>     installer output dir (default installer\Output)
 ;
@@ -20,13 +20,13 @@
 ; the setup log by this script). /ENROLL and /RELAYURL must be given
 ; together; there is no default relay address:
 ;
-;   SecureAppLocker-Setup-1.2.2.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+;   SecureAppLocker-Setup-1.2.3.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
 ;       /RELAYURL=https://relay.example.com /ENROLL=<pairing-code>
 ;
 ; See docs\INSTALLER.md for the full deployment + test guide.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.2"
+  #define MyAppVersion "1.2.3"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -254,6 +254,60 @@ begin
   end;
 end;
 
+{ ---------- tamper resistance (force-uninstall tools) ---------- }
+
+{ The master-password guard only runs inside this uninstaller.
+  Force-uninstall tools (IObit etc.) run as admin, stop/delete the
+  services and delete files directly, never invoking it. Two
+  layers raise the bar (neither stops a knowledgeable admin --
+  WRITE_DAC is deliberately retained so legitimate setup can
+  relax the DACL; only PPL/ELAM services resist admins):
+  1. Service DACL denies STOP (WP) and DELETE (SD) to
+     Administrators and Users. Generic force-uninstallers fail
+     their stop/delete step; this installer relaxes the DACL
+     first (upgrade, and uninstall AFTER password verification).
+  2. Mutual watchdog in both services restarts/re-registers the
+     peer. It honours a fresh pause flag written by this
+     installer before stopping services for upgrade/uninstall. }
+procedure SetTamperGuardPause(const Paused: Boolean);
+var
+  FlagPath: String;
+begin
+  FlagPath := ExpandConstant(
+    '{commonappdata}\SecureAppLocker\tamper-guard.pause');
+  if Paused then
+  begin
+    ForceDirectories(ExpandConstant('{commonappdata}\SecureAppLocker'));
+    SaveStringToFile(FlagPath, 'setup', False);
+  end
+  else
+    DeleteFile(FlagPath);
+end;
+
+procedure RelaxServiceDacl(const Name: String);
+var
+  ResultCode: Integer;
+begin
+  if ServiceExists(Name) then
+    RunTool(ScExe, 'sdset "' + Name + '" ' +
+      'D:(A;;GA;;;SY)' +
+      '(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)' +
+      '(A;;LCSWLOCRRC;;;IU)', ResultCode);
+end;
+
+procedure ApplyServiceDacl(const Name: String);
+var
+  ResultCode: Integer;
+begin
+  if (not RunTool(ScExe, 'sdset "' + Name + '" ' +
+      'D:(D;;WPSD;;;BA)(D;;WPSD;;;BU)' +
+      '(A;;GA;;;SY)' +
+      '(A;;CCDCLCSWRPDTLOCRSDRCWDWO;;;BA)' +
+      '(A;;LCSWLOCRRC;;;IU)', ResultCode)) or (ResultCode <> 0) then
+    Log('Applying tamper-resistant DACL to service ' + Name +
+        ' exited with ' + IntToStr(ResultCode));
+end;
+
 { Stop a service and wait (up to ~30 s) for it to actually stop, so its
   binaries can be replaced / deleted. Returns False only on timeout. }
 function StopServiceAndWait(const Name: String): Boolean;
@@ -263,6 +317,9 @@ begin
   Result := True;
   if ServiceIsStopped(Name) then
     Exit;
+  { Legitimate stop (upgrade, or uninstall after the master
+    password was verified): relax the tamper DACL first. }
+  RelaxServiceDacl(Name);
   Log('Stopping service ' + Name);
   RunTool(ScExe, 'stop "' + Name + '"', ResultCode);
   Tries := 0;
@@ -410,7 +467,11 @@ begin
     begin
       Log('Service ' + Name + ' did not reach RUNNING state');
       ServicesFailed := True;
-    end;
+    end
+    else
+      { Running: deny stop/delete to admins/users so generic
+        force-uninstall tools cannot remove it casually. }
+      ApplyServiceDacl(Name);
   end;
 end;
 
@@ -989,6 +1050,10 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  { Pause the mutual watchdog so it does not restart services
+    setup is about to stop for upgrade. Removed post-install;
+    a stale flag is ignored by the guard after 30 minutes. }
+  SetTamperGuardPause(True);
   { Upgrade path: stop both services before any file is replaced, so
     running binaries are never locked. RemoteAgent first (it depends
     on the main service's command pipe), then the watchdog. }
@@ -1093,6 +1158,8 @@ begin
       if EnrollmentError <> '' then
         MsgBox(EnrollmentError, mbError, MB_OK);
     end;
+    { Services configured and DACL-hardened; watchdog live again. }
+    SetTamperGuardPause(False);
   end;
 end;
 
@@ -1202,7 +1269,10 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
-    { Master password already verified in InitializeUninstall. }
+    { Master password already verified in InitializeUninstall.
+      Only now pause the watchdog and relax DACLs (inside
+      StopServiceAndWait) so legitimate removal can proceed. }
+    SetTamperGuardPause(True);
     StopServiceAndWait(AgentServiceName);
     StopServiceAndWait(ServiceName);
     if not KillProcess('SecureAppLocker.UI.exe') then

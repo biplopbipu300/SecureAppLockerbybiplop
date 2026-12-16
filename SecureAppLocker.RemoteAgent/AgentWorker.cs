@@ -48,6 +48,21 @@ public sealed class AgentWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Mutual tamper guard: keep the main service alive
+        // (restart if stopped, re-register if deleted). Runs even
+        // when remote access is not configured, so local
+        // protection survives force-uninstall attempts.
+        string serviceExe = Path.Combine(
+            Path.GetDirectoryName(AppContext.BaseDirectory.TrimEnd(
+                Path.DirectorySeparatorChar)) ?? AppContext.BaseDirectory,
+            "Service", "SecureAppLocker.Service.exe");
+        _ = Task.Run(() => ServiceTamperGuard.WatchPeerAsync(
+            "SecureAppLockerService",
+            "AppLock by Biplop Service",
+            serviceExe,
+            msg => _logger.LogWarning("{Message}", msg),
+            stoppingToken), stoppingToken);
+
         int backoffSeconds = 2;
         while (!stoppingToken.IsCancellationRequested)
         {

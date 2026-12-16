@@ -200,6 +200,22 @@ namespace SecureAppLocker.Service
 			// protection never depends on the relay or agent.
 			_ = Task.Run(() => StartUiWatchdogAsync(stoppingToken), stoppingToken);
 
+			// 5. Mutual tamper guard: keep the RemoteAgent service
+			// alive (restart if stopped, re-register if deleted).
+			// The agent does the same for this service, so a
+			// force-uninstall tool must defeat both plus the
+			// service DACL, not just stop one service.
+			string agentExe = Path.Combine(
+				Path.GetDirectoryName(AppContext.BaseDirectory.TrimEnd(
+					Path.DirectorySeparatorChar)) ?? AppContext.BaseDirectory,
+				"RemoteAgent", "SecureAppLocker.RemoteAgent.exe");
+			_ = Task.Run(() => ServiceTamperGuard.WatchPeerAsync(
+				"SecureAppLockerRemoteAgent",
+				"AppLock by Biplop Remote Agent",
+				agentExe,
+				msg => _logger.LogWarning(msg),
+				stoppingToken), stoppingToken);
+
 			// Keep the main worker thread alive
 			try { await Task.Delay(Timeout.Infinite, stoppingToken); } catch (TaskCanceledException) { }
 		}

@@ -3,7 +3,7 @@
 One Inno Setup script (**Inno Setup 6.6 or newer** required to
 build) — `installer/SecureAppLocker.iss` — produces
 `SecureAppLocker-Setup-<version>.exe` (e.g.
-`SecureAppLocker-Setup-1.2.2.exe`; the file/script names keep the
+`SecureAppLocker-Setup-1.2.3.exe`; the file/script names keep the
 legacy SecureAppLocker name) containing the four Windows components
 from the CI publish output. AppLock by Biplop was formerly
 SecureAppLocker and is based on the original project by Osman Onur
@@ -77,14 +77,14 @@ intentionally re-pairs.
 Silent deployment (admin shell / deployment tool):
 
 ```bat
-SecureAppLocker-Setup-1.2.2.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+SecureAppLocker-Setup-1.2.3.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
     /RELAYURL=https://relay.example.com /ENROLL=<one-time-pairing-code>
 ```
 
 Plain silent install without pairing (pair later in Manager):
 
 ```bat
-SecureAppLocker-Setup-1.2.2.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+SecureAppLocker-Setup-1.2.3.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ```
 
 Silent uninstall requires the master password via
@@ -113,8 +113,8 @@ dotnet publish SecureAppLocker.Service\SecureAppLocker.Service.csproj       -c R
 dotnet publish SecureAppLocker.Manager\SecureAppLocker.Manager.csproj       -c Release -r win-x64 --self-contained true --no-restore -o .\publish\Manager
 dotnet publish SecureAppLocker.UI\SecureAppLocker.UI.csproj                 -c Release -r win-x64 --self-contained true --no-restore -o .\publish\UI
 dotnet publish SecureAppLocker.RemoteAgent\SecureAppLocker.RemoteAgent.csproj -c Release -r win-x64 --self-contained true --no-restore -o .\publish\RemoteAgent
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=1.2.2 installer\SecureAppLocker.iss
-# -> installer\Output\SecureAppLocker-Setup-1.2.2.exe
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=1.2.3 installer\SecureAppLocker.iss
+# -> installer\Output\SecureAppLocker-Setup-1.2.3.exe
 ```
 
 Optional defines: `/DPublishDir=<path>` (default `..\publish` relative
@@ -139,7 +139,7 @@ sync):
           choco install innosetup -y --no-progress
         }
         $version = "${{ github.event.inputs.version_tag }}"
-        if ([string]::IsNullOrEmpty($version)) { $version = "v1.2.2" }
+        if ([string]::IsNullOrEmpty($version)) { $version = "v1.2.3" }
         $version = $version.TrimStart('v')
         & $iscc "/DMyAppVersion=$version" installer\SecureAppLocker.iss
         if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }

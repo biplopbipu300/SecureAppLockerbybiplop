@@ -5,6 +5,22 @@ based on the original SecureAppLocker by Osman Onur Koç, MIT).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [Semantic Versioning](https://semver.org).
 
+## [1.2.3] — 2026-12-16
+
+### Added
+- **Force-uninstall resistance:** the master-password guard only
+  runs inside the registered uninstaller, so admin force-uninstall
+  tools (e.g. IObit) bypassed it by stopping/deleting services
+  and files directly. Now: (1) both services get a DACL denying
+  STOP/DELETE to Administrators and Users (legitimate setup
+  relaxes it for upgrade, and for uninstall only after the
+  master password is verified); (2) the two services watch each
+  other — a stopped peer is restarted, a deleted peer is
+  re-registered and restarted, logged as tampering. Honest
+  limit: a knowledgeable admin can still reset the DACL and
+  remove the app; no normal Windows app can fully stop an admin
+  with physical access. This stops casual force-uninstall tools.
+
 ## [1.2.2] — 2026-12-16
 
 ### Fixed
