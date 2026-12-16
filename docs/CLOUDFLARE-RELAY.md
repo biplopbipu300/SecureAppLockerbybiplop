@@ -250,6 +250,46 @@ everything else is small JSON/SQLite work.
 - `*.workers.dev` hostname is free and HTTPS by default; a custom
   domain needs its DNS on Cloudflare (free plan is fine).
 
+## Forgotten admin password / wipe & start fresh (owner recovery)
+
+Cloudflare-only (the ASP.NET relay has no recovery endpoint; its
+operator already has filesystem access to the data file). Both
+endpoints are **disabled (404) unless a `RECOVERY_TOKEN` secret
+is set** on the Worker — setting it in your Cloudflare account
+is the ownership proof. While it is set, anyone holding the
+token owns the relay: use a long random value, never share it,
+and **delete the secret immediately after use**.
+
+1. Cloudflare dashboard → Workers & Pages → `applockbybiplop` →
+   Settings → Variables and Secrets → Add → type **Secret**,
+   name `RECOVERY_TOKEN`, value = a long random string you invent
+   (≥16 chars, e.g. from a password generator). Save/deploy.
+2. Wait ~1 minute for the deploy, then run ONE of:
+
+   Reset admin password (devices/pairing preserved):
+   ```bash
+   curl -X POST https://applockbybiplop.biplopbipu300.workers.dev/api/recovery/reset-admin \
+     -H "Content-Type: application/json" -H "X-Requested-With: XMLHttpRequest" \
+     -d '{"token":"<your RECOVERY_TOKEN>","username":"biplopbipu","newPassword":"<new password, 10+ chars>"}'
+   ```
+
+   Full wipe (users, devices, pairing, audit, signing key all
+   deleted; back to first-run setup; PCs must re-pair):
+   ```bash
+   curl -X POST https://applockbybiplop.biplopbipu300.workers.dev/api/recovery/wipe \
+     -H "Content-Type: application/json" -H "X-Requested-With: XMLHttpRequest" \
+     -d '{"token":"<your RECOVERY_TOKEN>","confirm":"WIPE"}'
+   ```
+   On Windows PowerShell use `curl.exe` with the same arguments
+   (plain `curl` there is an alias with different syntax), or
+   run the JSON body from a file: `-d "@body.json"`.
+3. Success returns `{"ok":true,...}`. Wrong token → 401
+   (rate-limited, audited). No secret set → 404.
+4. **Delete the `RECOVERY_TOKEN` secret** in the same dashboard
+   screen. Then sign in with the new password, or (after wipe)
+   open the relay URL, create the new admin, and re-pair each PC
+   with a fresh pairing code.
+
 ## Test checklist
 
 1. `cd cloudflare/relay-worker && npm test` — logic test passes

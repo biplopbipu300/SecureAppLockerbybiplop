@@ -545,6 +545,10 @@ export class RelayDO {
       if (path === "/api/auth/login" && method === "POST") {
         return this.handleLogin(request);
       }
+      if ((path === "/api/recovery/reset-admin" ||
+           path === "/api/recovery/wipe") && method === "POST") {
+        return this.handleRecovery(request, path.endsWith("/wipe"));
+      }
       if (path === "/api/auth/logout" && method === "POST") {
         return this.handleLogout(request);
       }
@@ -769,6 +773,96 @@ export class RelayDO {
     this.rateClear(changeKey);
     this.audit(user.username, "password_changed", "ok");
     return json({ ok: true });
+  }
+
+  /**
+   * Owner recovery for a forgotten admin password. Disabled
+   * (404, indistinguishable from unknown route) unless the
+   * operator set a RECOVERY_TOKEN secret in Cloudflare — setting
+   * it proves account ownership. Two actions:
+   *  - reset-admin {token, username?, newPassword}: resets that
+   *    admin's password (default: earliest admin), invalidates
+   *    their sessions, devices/pairing untouched.
+   *  - wipe {token, confirm:"WIPE"}: deletes ALL relay state
+   *    (users, sessions, devices, assignments, pairing codes,
+   *    audit, signing key) back to first-run setup.
+   * Operator must delete the secret immediately after use; while
+   * set, anyone holding the token owns the relay.
+   */
+  async handleRecovery(request, wipe) {
+    const required = this.env?.RECOVERY_TOKEN;
+    if (typeof required !== "string" || required.length < 16) {
+      return error(404, "Not found.");
+    }
+    if (!this.csrfOk(request)) return error(400, "Missing request header.");
+    const ip = this.clientIp(request);
+    const key = `recovery:${ip}`;
+    if (!this.rateOk(key, 5, 15 * 60_000)) {
+      return tooManyRequests(
+        "Too many recovery attempts. Try again in a few minutes.",
+        this.retryAfterSeconds(key, 15 * 60_000));
+    }
+    const body = await this.readJson(request);
+    if (!isRecord(body)) return error(400, "Invalid request body.");
+    const given = typeof body.token === "string" ? body.token : "";
+    const [givenHash, requiredHash] = await Promise.all([
+      sha256Hex(given), sha256Hex(required)]);
+    if (!timingSafeEqual(givenHash, requiredHash)) {
+      this.rateRecord(key, 15 * 60_000);
+      this.audit("recovery", wipe ? "relay_wipe" : "admin_password_reset",
+        "failed", null, "invalid recovery token");
+      return error(401, "Invalid recovery token.");
+    }
+    if (wipe) {
+      if (body.confirm !== "WIPE") {
+        return error(400, 'Wipe requires {"confirm":"WIPE"}.');
+      }
+      // Close every socket, fail pending, then delete all state.
+      for (const ws of this.ctx.getWebSockets()) {
+        try { ws.close(4001, "relay wiped"); } catch { /* gone */ }
+      }
+      for (const [commandId, pending] of this.pending) {
+        clearTimeout(pending.timer);
+        pending.resolve({
+          commandId, success: false, code: "offline",
+          message: "Relay was wiped.", lockoutSeconds: null, status: null,
+        });
+      }
+      this.pending.clear();
+      this.signingKey = null;
+      this.dummyHash = null;
+      for (const table of ["sessions", "assignments", "pairing_codes",
+          "devices", "users", "audit", "meta"]) {
+        this.sql.exec(`DELETE FROM ${table}`);
+      }
+      // Audit table was just wiped; this entry is the fresh log's
+      // first line, proving when the wipe happened.
+      this.audit("recovery", "relay_wipe", "ok", null,
+        "all relay state deleted via RECOVERY_TOKEN");
+      this.rateClear(key);
+      return json({ ok: true, needsSetup: true });
+    }
+    if (!validPassword(body.newPassword)) {
+      return error(400, "Password must be at least 10 characters.");
+    }
+    const username = typeof body.username === "string"
+      ? body.username.toLowerCase() : null;
+    const row = username
+      ? this.one(
+          "SELECT * FROM users WHERE username_lower = ? AND role = 'Admin'",
+          username)
+      : this.one(
+          "SELECT * FROM users WHERE role = 'Admin' ORDER BY created_at LIMIT 1");
+    if (!row) return error(404, "Admin account not found.");
+    const newHash = await hashPassword(body.newPassword);
+    this.sql.exec(
+      "UPDATE users SET password_hash = ?, disabled = 0 WHERE id = ?",
+      newHash, row.id);
+    this.sql.exec("DELETE FROM sessions WHERE user_id = ?", row.id);
+    this.closeEventSockets((a) => a.userId === row.id);
+    this.rateClear(key);
+    this.audit("recovery", "admin_password_reset", "ok", null, row.username);
+    return json({ ok: true, username: row.username });
   }
 
   // ----------------------------- devices ----------------------------

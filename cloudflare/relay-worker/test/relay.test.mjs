@@ -688,4 +688,69 @@ assert.equal(timingSafeEqual("abc", "abc"), true);
 assert.equal(timingSafeEqual("abc", "abd"), false);
 assert.equal(timingSafeEqual(null, "abc"), false);
 
+// ---- owner recovery: reset-admin + wipe, secret-gated ----
+{
+  // disabled without RECOVERY_TOKEN (404, like unknown route)
+  const { req2 } = makeRelay();
+  await sleep(20);
+  let r = await req2("/api/setup", { method: "POST", body: { username: "admin", password: "correct horse battery" } });
+  assert.equal(r.status, 200);
+  r = await req2("/api/recovery/reset-admin", { method: "POST", body: { token: "whatever-token-123", newPassword: "newpassword123" } });
+  assert.equal(r.status, 404, "recovery disabled without secret");
+  r = await req2("/api/recovery/wipe", { method: "POST", body: { token: "whatever-token-123", confirm: "WIPE" } });
+  assert.equal(r.status, 404, "wipe disabled without secret");
+}
+{
+  const { req2 } = makeRelay({ RECOVERY_TOKEN: "owner-recovery-secret-42" });
+  await sleep(20);
+  let r = await req2("/api/setup", { method: "POST", body: { username: "biplopbipu", password: "forgotten-password" } });
+  assert.equal(r.status, 200);
+  const cookie = r.headers.get("set-cookie").split(";")[0];
+  // pair a device so we can prove reset preserves it
+  r = await req2("/api/pairing-codes", { method: "POST", cookie, body: { canView: true, canLock: true, canUnlock: true } });
+  const { code } = await r.json();
+  r = await req2("/api/pair", { method: "POST", body: { code, deviceName: "HAMDI2024" } });
+  assert.equal(r.status, 200);
+  // wrong token rejected, password unchanged
+  r = await req2("/api/recovery/reset-admin", { method: "POST", body: { token: "wrong-token-wrong-token", newPassword: "newpassword123" } });
+  assert.equal(r.status, 401, "wrong recovery token rejected");
+  r = await req2("/api/auth/login", { method: "POST", body: { username: "biplopbipu", password: "newpassword123" } });
+  assert.equal(r.status, 401, "password unchanged after wrong token");
+  // correct token resets; old session invalidated; device preserved
+  r = await req2("/api/recovery/reset-admin", { method: "POST", body: { token: "owner-recovery-secret-42", newPassword: "newpassword123" } });
+  assert.equal(r.status, 200, "recovery reset accepted");
+  assert.equal((await r.json()).username, "biplopbipu");
+  r = await req2("/api/auth/me", { cookie });
+  assert.equal(r.status, 401, "admin sessions invalidated by reset");
+  r = await req2("/api/auth/login", { method: "POST", body: { username: "biplopbipu", password: "forgotten-password" } });
+  assert.equal(r.status, 401, "old password fails after reset");
+  r = await req2("/api/auth/login", { method: "POST", body: { username: "biplopbipu", password: "newpassword123" } });
+  assert.equal(r.status, 200, "new password works after reset");
+  const cookie2 = r.headers.get("set-cookie").split(";")[0];
+  r = await req2("/api/devices", { cookie: cookie2 });
+  const devices = await r.json();
+  assert.equal(devices.length, 1, "device preserved across password reset");
+  assert.equal(devices[0].name, "HAMDI2024");
+  r = await req2("/api/audit?limit=100", { cookie: cookie2 });
+  assert.ok((await r.json()).some((e) =>
+    e.action === "admin_password_reset" && e.result === "ok"),
+    "recovery reset audited");
+  // wipe requires confirm, then everything goes back to setup
+  r = await req2("/api/recovery/wipe", { method: "POST", body: { token: "owner-recovery-secret-42" } });
+  assert.equal(r.status, 400, "wipe without confirm rejected");
+  r = await req2("/api/recovery/wipe", { method: "POST", body: { token: "owner-recovery-secret-42", confirm: "WIPE" } });
+  assert.equal(r.status, 200, "wipe accepted");
+  assert.deepEqual(await r.json(), { ok: true, needsSetup: true });
+  r = await req2("/healthz");
+  assert.deepEqual(await r.json(), { status: "ok", needsSetup: true },
+    "needsSetup after wipe");
+  r = await req2("/api/auth/login", { method: "POST", body: { username: "biplopbipu", password: "newpassword123" } });
+  assert.equal(r.status, 401, "old admin gone after wipe");
+  r = await req2("/api/setup", { method: "POST", body: { username: "freshadmin", password: "freshpassword1" } });
+  assert.equal(r.status, 200, "fresh setup works after wipe");
+  const cookie3 = r.headers.get("set-cookie").split(";")[0];
+  r = await req2("/api/devices", { cookie: cookie3 });
+  assert.deepEqual(await r.json(), [], "devices wiped");
+}
+
 console.log("ALL RELAY TESTS PASSED");
