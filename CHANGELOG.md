@@ -7,6 +7,17 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ## [1.2.4] — 2026-12-16
 
+### Added
+- **Hidden from uninstallers:** setup now creates no
+  Add/Remove Programs entry (`CreateUninstallRegKey=no`), and
+  upgrading deletes the old entry, so IObit-style program lists
+  never show the app. `unins000.exe` stays in the install folder;
+  uninstall via Manager → About → Uninstall, master-password
+  gated (the uninstaller's own password guard still applies).
+  Honest limit: deep-scan tools that walk Program Files or
+  services can still find the files — hiding removes the
+  listing, not the installation.
+
 ### Fixed
 - **Force-uninstall resistance actually enforced:** v1.2.3's
   service DACL denied STOP/DELETE to Administrators but left

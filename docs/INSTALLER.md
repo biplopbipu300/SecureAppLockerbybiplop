@@ -44,6 +44,14 @@ Decisions worth knowing:
   replaces files, re-points existing services with `sc config`
   (handles already-exists), reapplies ACLs, restarts services.
   `%ProgramData%` config and pairing are preserved.
+- **Hidden from uninstallers.** Setup creates no Add/Remove
+  Programs entry (`CreateUninstallRegKey=no`) and upgrading
+  deletes the old entry, so IObit-style program lists never show
+  the app. `unins000.exe` remains in the install folder; the
+  supported path is Manager → About → Uninstall (master-password
+  gated, uninstaller guard still applies). Honest limit:
+  deep-scan tools walking Program Files/services can still find
+  the files — hiding removes the listing, not the installation.
 - **Uninstall** requires administrator **and the PC's master
   password**, then stops + deletes both services, kills UI/Manager,
   removes autostart/shortcuts/context menu, and asks whether to also

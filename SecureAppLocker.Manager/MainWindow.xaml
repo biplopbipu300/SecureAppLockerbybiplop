@@ -628,6 +628,11 @@
 								<TextBlock Text="AppLock by Biplop is open-source software released under the MIT License, based on SecureAppLocker by Osman Onur Koç." local:Loc.Key="About.LicenseDesc" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
 								<HyperlinkButton Content="View MIT License on GitHub" local:Loc.Key="About.LinkLicense" NavigateUri="https://github.com/biplopbipu300/SecureAppLockerbybiplop/blob/main/LICENSE" Padding="4,4" />
 							</StackPanel>
+							<StackPanel Spacing="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="20" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+								<TextBlock Text="Uninstall" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+								<TextBlock Text="AppLock by Biplop is hidden from Windows app lists and uninstaller tools, so it does not appear in Add/Remove Programs. Uninstall from here instead: the master password is required, and the uninstaller will ask for it again." FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+								<Button x:Name="UninstallButton" Content="Uninstall AppLock by Biplop..." Click="Uninstall_Click" HorizontalAlignment="Left" MinWidth="220" />
+							</StackPanel>
 						</StackPanel>
 						</StackPanel>
 					</Grid>

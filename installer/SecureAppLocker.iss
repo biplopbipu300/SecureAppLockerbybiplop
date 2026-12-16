@@ -74,8 +74,15 @@ MinVersion=10.0.17763
 LicenseFile=..\LICENSE
 ; Generated at build time by scripts\generate-icons.py (not in git).
 SetupIconFile=..\SecureAppLocker.Manager\Assets\logo.ico
-UninstallDisplayIcon={app}\{#ManagerExe}
-UninstallDisplayName={#MyAppName} {#MyAppVersion}
+; Hidden from Add/Remove Programs and uninstaller program lists
+; (IObit etc.): no uninstall registry entry is created, so casual
+; force-uninstall tools never see the app to remove it. The
+; uninstaller itself (unins000.exe) still lives in {app} and is
+; launched from Manager -> About -> Uninstall, behind the master
+; password; its own password guard still applies. Honest limit:
+; deep-scan tools that walk Program Files/services can still find
+; the files -- hiding removes the listing, not the installation.
+CreateUninstallRegKey=no
 WizardStyle=modern
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -1280,6 +1287,18 @@ begin
   begin
     ServicesFailed := False;
     EnrollmentError := '';
+    { Upgrades from <=1.2.3: delete the old Add/Remove Programs
+      entry (CreateUninstallRegKey=no only stops creating a new
+      one; Inno does not remove a previous version's key). }
+    RegDeleteKeyIncludingSubkeys(HKLM,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
+      '{7C10C0D9-C350-4C00-BFC7-66B524D0BE8A}_is1');
+    RegDeleteKeyIncludingSubkeys(HKLM,
+      'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\' +
+      'Uninstall\{7C10C0D9-C350-4C00-BFC7-66B524D0BE8A}_is1');
+    RegDeleteKeyIncludingSubkeys(HKCU,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
+      '{7C10C0D9-C350-4C00-BFC7-66B524D0BE8A}_is1');
     RemoveOldStartMenuShortcuts;
     ApplyDataFolderAcls;
     { Enrollment only from /ENROLL + /RELAYURL together; no wizard

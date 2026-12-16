@@ -1509,6 +1509,74 @@ namespace SecureAppLocker.Manager
             }
         }
 
+        // The installer creates no Add/Remove Programs entry
+        // (CreateUninstallRegKey=no), so uninstaller tools never
+        // list the app. This is the supported uninstall path:
+        // master password verified by the service first, then
+        // unins000.exe launches and its own password guard applies.
+        private async void Uninstall_Click(object sender, RoutedEventArgs e)
+        {
+            var passwordBox = new PasswordBox
+            {
+                Header = "Master password",
+                PlaceholderText = "Enter master password to uninstall"
+            };
+            var dialog = new ContentDialog
+            {
+                Title = "Uninstall AppLock by Biplop",
+                Content = passwordBox,
+                PrimaryButtonText = "Uninstall",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = this.Content.XamlRoot
+            };
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+                return;
+
+            string? reply = await SendCommandPipeRequestAsync(
+                $"VERIFY_MASTER|{passwordBox.Password}");
+            if (reply != "SUCCESS")
+            {
+                ShowInfo(reply != null && reply.StartsWith("LOCKED_OUT|", StringComparison.Ordinal)
+                    ? "Too many failed attempts. Uninstall is locked out for now."
+                    : reply != null && reply.StartsWith("INVALID", StringComparison.Ordinal)
+                        ? "Invalid master password. Uninstall cancelled."
+                        : $"Cannot reach the AppLock by Biplop service: {_lastCommandPipeError ?? "no reply from service"}.");
+                return;
+            }
+
+            string installRoot = Path.GetFullPath(
+                Path.Combine(AppContext.BaseDirectory, ".."));
+            string uninstaller = Path.Combine(installRoot, "unins000.exe");
+            if (!File.Exists(uninstaller))
+            {
+                uninstaller = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    "SecureAppLocker", "unins000.exe");
+            }
+            if (!File.Exists(uninstaller))
+            {
+                ShowInfo("Uninstaller not found (unins000.exe). " +
+                    "This can happen in a development build that was not installed by setup.");
+                return;
+            }
+
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = uninstaller,
+                    WorkingDirectory = Path.GetDirectoryName(uninstaller),
+                    UseShellExecute = true
+                });
+                ShowInfo("Uninstaller started. It will ask for the master password again before removing anything.");
+            }
+            catch (Exception ex)
+            {
+                ShowInfo($"Could not start the uninstaller: {ex.Message}");
+            }
+        }
+
         private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
         {
             await CheckForUpdatesAsync(silent: false);
