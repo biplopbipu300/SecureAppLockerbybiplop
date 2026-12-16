@@ -41,6 +41,11 @@ versions follow [Semantic Versioning](https://semver.org).
   relax restores stoppability. Honest limit unchanged: an
   admin can take ownership / kill SYSTEM processes with
   SeDebugPrivilege; only PPL/ELAM resists that.
+- **TAMPER_RELAX with a missing peer service:** relax required
+  both services' `sc sdset` to succeed, so correct-password
+  relax returned `ERROR` wherever the RemoteAgent service was
+  not registered (CI creates only the main service). A missing
+  peer is now skipped, and failures reply `ERROR|<reason>`.
 
 ## [1.2.3] — 2026-12-16
 

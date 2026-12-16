@@ -208,21 +208,54 @@ namespace SecureAppLocker.Core
         /// the caller): relax both DACLs as SYSTEM, pause this
         /// process's watchdog in memory, stop the agent so its
         /// watchdog cannot restart the main service mid-setup.
-        /// Returns true when both DACLs were relaxed.
+        /// A peer service that is not registered at all (CI pipe
+        /// test creates only the main service; a partially removed
+        /// install can lack the agent) is not a failure -- there
+        /// is no DACL to relax and no watchdog to stop. v1.2.4
+        /// required both sdset calls to exit 0, so correct-password
+        /// TAMPER_RELAX always returned ERROR wherever the agent
+        /// service was absent (CI run #45). Detail is a single
+        /// pipe-safe line for the ERROR reply; never contains the
+        /// password.
         /// </summary>
-        public static bool RelaxAll(Action<string> log)
+        public static (bool ok, string detail) RelaxAll(
+            Action<string> log)
         {
             Pause(TimeSpan.FromMinutes(30));
-            var (agentCode, _) = RunSc(
-                $"sdset \"{AgentServiceName}\" {RelaxedSddl}");
-            var (mainCode, _) = RunSc(
-                $"sdset \"{MainServiceName}\" {RelaxedSddl}");
+
+            (bool ok, string detail) RelaxOne(string serviceName)
+            {
+                PipeServerGuard.GetServiceProcessId(
+                    serviceName, out bool registered);
+                if (!registered)
+                    return (true, $"{serviceName} not registered, skipped");
+                var (code, output) = RunSc(
+                    $"sdset \"{serviceName}\" {RelaxedSddl}");
+                if (code == 0)
+                    return (true, $"{serviceName} relaxed");
+                string reason = output
+                    .Replace('|', ' ')
+                    .Replace('\r', ' ')
+                    .Replace('\n', ' ')
+                    .Trim();
+                if (reason.Length > 160)
+                    reason = reason.Substring(0, 160);
+                return (false,
+                    $"{serviceName} sdset exit {code}: {reason}");
+            }
+
             // Agent first: its watchdog would otherwise restart us.
-            RunSc($"stop \"{AgentServiceName}\"");
-            log("Tamper protection relaxed after master-password " +
-                $"verification (agent sdset {agentCode}, " +
-                $"main sdset {mainCode}); agent stop requested.");
-            return agentCode == 0 && mainCode == 0;
+            var agent = RelaxOne(AgentServiceName);
+            var main = RelaxOne(MainServiceName);
+            PipeServerGuard.GetServiceProcessId(
+                AgentServiceName, out bool agentRegistered);
+            if (agentRegistered)
+                RunSc($"stop \"{AgentServiceName}\"");
+            string detail = $"{agent.detail}; {main.detail}";
+            log("Tamper protection relax after master-password " +
+                $"verification: {detail}; agent stop " +
+                (agentRegistered ? "requested." : "skipped."));
+            return (agent.ok && main.ok, detail);
         }
 
         /// <summary>

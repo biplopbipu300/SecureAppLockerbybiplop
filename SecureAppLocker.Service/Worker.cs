@@ -1946,10 +1946,13 @@ namespace SecureAppLocker.Service
 							if (isValid)
 							{
 								ResetLockoutState();
-								bool relaxed = ServiceTamperGuard.RelaxAll(
-									msg => _logger.LogWarning(msg));
+								var (relaxed, relaxDetail) =
+									ServiceTamperGuard.RelaxAll(
+										msg => _logger.LogWarning(msg));
 								if (pipeServer.IsConnected)
-									await writer.WriteLineAsync(relaxed ? "SUCCESS" : "ERROR");
+									await writer.WriteLineAsync(relaxed
+										? "SUCCESS"
+										: $"ERROR|{relaxDetail}");
 							}
 							else
 							{
