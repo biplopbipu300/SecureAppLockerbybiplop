@@ -284,13 +284,35 @@ namespace SecureAppLocker.Service
 					if (DateTime.UtcNow - lastLaunchAttempt < TimeSpan.FromSeconds(30))
 						continue;
 
+					// Identity, not just name: an old UI surviving an
+					// upgrade (e.g. from a legacy test folder) holds the
+					// single-instance mutex, suppresses the new UI, and
+					// keeps the old broken unlock path alive. Only the
+					// UI next to this service counts; a wrong-path UI
+					// in the console session is terminated so the
+					// current one can start.
+					string expectedUiExe = Path.GetFullPath(Path.Combine(
+						AppContext.BaseDirectory, "..", "UI",
+						"SecureAppLocker.UI.exe"));
 					bool uiRunning = false;
 					foreach (var proc in Process.GetProcessesByName("SecureAppLocker.UI"))
 					{
 						try
 						{
-							if (proc.SessionId == sessionId)
+							if (proc.SessionId != sessionId)
+								continue;
+							if (ProcessImage.TryGetImagePath((uint)proc.Id, out string uiPath) &&
+								string.Equals(Path.GetFullPath(uiPath), expectedUiExe,
+									StringComparison.OrdinalIgnoreCase))
+							{
 								uiRunning = true;
+							}
+							else if (File.Exists(expectedUiExe))
+							{
+								_logger.LogWarning(
+									$"Terminating UI companion from unexpected path '{uiPath}' (pid {proc.Id}); expected '{expectedUiExe}'.");
+								try { proc.Kill(); } catch { }
+							}
 						}
 						catch { }
 						finally { proc.Dispose(); }
@@ -1414,9 +1436,23 @@ namespace SecureAppLocker.Service
 						PipeOptions.Asynchronous |
 							(firstInstance ? PipeOptions.FirstPipeInstance : PipeOptions.None),
 						4096, 4096, pipeSecurity);
+					bool wasFirstInstance = firstInstance;
+					try
+					{
+						await pipeServer.WaitForConnectionAsync(stoppingToken);
+					}
+					catch
+					{
+						// Do not leak the instance (leaks accumulate
+						// toward the 255 cap and then every Create
+						// fails forever), and keep FirstPipeInstance
+						// armed until a connection is actually accepted.
+						try { pipeServer.Dispose(); } catch { }
+						if (wasFirstInstance)
+							firstInstance = true;
+						throw;
+					}
 					firstInstance = false;
-
-					await pipeServer.WaitForConnectionAsync(stoppingToken);
 
 					_ = Task.Run(async () =>
 					{
@@ -1431,7 +1467,14 @@ namespace SecureAppLocker.Service
 								var request = await ReadBoundedLineAsync(reader, 8192, TimeSpan.FromSeconds(10));
 								if (string.IsNullOrEmpty(request)) return;
 
-								if (request == "GET_UI_SETTINGS")
+								if (request == "PING")
+							{
+								if (pipeServer.IsConnected)
+									await writer.WriteLineAsync("PONG");
+								return;
+							}
+
+							if (request == "GET_UI_SETTINGS")
 								{
 									if (pipeServer.IsConnected)
 									{
@@ -1536,7 +1579,7 @@ namespace SecureAppLocker.Service
 									gateHeld = isSilentCommand
 										? await _passwordGate.WaitAsync(0, stoppingToken)
 										: await _passwordGate.WaitAsync(
-											TimeSpan.FromSeconds(20), stoppingToken);
+											TimeSpan.FromSeconds(10), stoppingToken);
 									if (!gateHeld)
 									{
 										// Distinct BUSY, not a fake lockout:
@@ -1909,6 +1952,16 @@ namespace SecureAppLocker.Service
 						catch (Exception ex)
 						{
 							_logger.LogError(ex, "UI client handler failed.");
+							try
+							{
+								if (pipeServer.IsConnected)
+								{
+									byte[] err = System.Text.Encoding.UTF8.GetBytes("ERROR\n");
+									await pipeServer.WriteAsync(err, 0, err.Length);
+									await pipeServer.FlushAsync();
+								}
+							}
+							catch { }
 						}
 						finally
 						{
@@ -1952,9 +2005,23 @@ namespace SecureAppLocker.Service
 						PipeOptions.Asynchronous |
 							(firstInstance ? PipeOptions.FirstPipeInstance : PipeOptions.None),
 						4096, 4096, pipeSecurity);
+					bool wasFirstInstance = firstInstance;
+					try
+					{
+						await pipeServer.WaitForConnectionAsync(stoppingToken);
+					}
+					catch
+					{
+						// Do not leak the instance (leaks accumulate
+						// toward the 255 cap and then every Create
+						// fails forever), and keep FirstPipeInstance
+						// armed until a connection is actually accepted.
+						try { pipeServer.Dispose(); } catch { }
+						if (wasFirstInstance)
+							firstInstance = true;
+						throw;
+					}
 					firstInstance = false;
-
-					await pipeServer.WaitForConnectionAsync(stoppingToken);
 
 					_ = Task.Run(async () =>
 					{

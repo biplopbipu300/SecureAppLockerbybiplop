@@ -480,7 +480,7 @@ namespace SecureAppLocker.UI
 		{
 			try
 			{
-				await Task.Delay(120, token);
+				await Task.Delay(400, token);
 			}
 			catch (TaskCanceledException)
 			{
@@ -491,6 +491,12 @@ namespace SecureAppLocker.UI
 				return;
 
 			if (!string.Equals(PasswordInput.Password, candidatePassword, StringComparison.Ordinal))
+				return;
+
+			// Master passwords are at least 8 characters; shorter
+			// candidates can never match, so don't spend a PBKDF2
+			// verification (and the password gate) on them.
+			if (candidatePassword.Length < 8)
 				return;
 
 			string command = _isTrustedRun
@@ -526,8 +532,8 @@ namespace SecureAppLocker.UI
 				// it to a squatter on the pipe name. Log the reason:
 				// silent guard failures made local unlock
 				// undiagnosable ("Error contacting Service").
-				if (!PipeServerGuard.IsExpectedServer(client, out string guardReason,
-						"SecureAppLocker.Service.exe"))
+				if (!PipeServerGuard.IsExpectedService(client, out string guardReason,
+						"SecureAppLockerService", "SecureAppLocker.Service.exe"))
 				{
 					try
 					{
@@ -547,8 +553,22 @@ namespace SecureAppLocker.UI
 				timeout.CancelAfter(TimeSpan.FromSeconds(15));
 				response = await PipeLineClient.SendAsync(client, request, timeout.Token);
 			}
-			catch
+			catch (Exception ex)
 			{
+				// Never swallow the reason again: "Error contacting
+				// Service" with no log cost two releases. No password
+				// or request content is logged, only the failure type.
+				try
+				{
+					string dir = System.IO.Path.Combine(
+						Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+						"SecureAppLocker");
+					System.IO.Directory.CreateDirectory(dir);
+					System.IO.File.AppendAllText(
+						System.IO.Path.Combine(dir, "ui_crash.log"),
+						$"[{DateTime.Now}] Service pipe request failed: {ex.GetType().Name}: {ex.Message}\n");
+				}
+				catch { }
 			}
 
 			return response;
@@ -820,7 +840,7 @@ namespace SecureAppLocker.UI
 					using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.Out);
 					// Fast connection attempt, fails gracefully
 					await client.ConnectAsync(2000);
-					if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+					if (!PipeServerGuard.IsExpectedService(client, "SecureAppLockerService", "SecureAppLocker.Service.exe"))
 						return;
 
 					using var writer = new StreamWriter(client);

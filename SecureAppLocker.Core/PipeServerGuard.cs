@@ -91,6 +91,197 @@ namespace SecureAppLocker.Core
         private static extern bool GetNamedPipeServerProcessId(
             SafeHandle pipe, out uint serverProcessId);
 
+        // --- SCM lookup: the authoritative service PID -------------
+        // Opening a SYSTEM service process from the non-elevated UI
+        // is denied on real installs even with
+        // PROCESS_QUERY_LIMITED_INFORMATION (process DACL), which
+        // made every guard check fail closed before the password
+        // was sent. The Service Control Manager, by contrast,
+        // answers SERVICE_QUERY_STATUS for standard users, and the
+        // PID it reports cannot be spoofed by a pipe squatter:
+        // only the registered service process has that PID.
+        private const uint ScManagerConnect = 0x0001;
+        private const uint ServiceQueryStatus = 0x0004;
+        private const int ScStatusProcessInfo = 0;
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr OpenSCManager(
+            string? machineName, string? databaseName, uint desiredAccess);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr OpenService(
+            IntPtr scManager, string serviceName, uint desiredAccess);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool QueryServiceStatusEx(
+            IntPtr service, int infoLevel, byte[] buffer,
+            uint bufferSize, out uint bytesNeeded);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool CloseServiceHandle(IntPtr handle);
+
+        /// <summary>
+        /// PID of the running registered service, or 0.
+        /// <paramref name="registered"/> distinguishes "service
+        /// exists but is stopped / query failed" (must fail
+        /// closed: a squatter could be holding the pipe name)
+        /// from "not registered at all" (dev/console run, where
+        /// the exe-name + trusted-path fallback may apply).
+        /// </summary>
+        public static uint GetServiceProcessId(
+            string serviceName, out bool registered)
+        {
+            registered = true;
+            IntPtr scm = OpenSCManager(null, null, ScManagerConnect);
+            if (scm == IntPtr.Zero)
+                return 0;
+            try
+            {
+                IntPtr svc = OpenService(scm, serviceName, ServiceQueryStatus);
+                if (svc == IntPtr.Zero)
+                {
+                    // 1060 = ERROR_SERVICE_DOES_NOT_EXIST.
+                    registered = Marshal.GetLastWin32Error() != 1060;
+                    return 0;
+                }
+                try
+                {
+                    // SERVICE_STATUS_PROCESS is 9 DWORDs; dwProcessId
+                    // is the last one (offset 32).
+                    var buffer = new byte[64];
+                    if (!QueryServiceStatusEx(svc, ScStatusProcessInfo,
+                            buffer, (uint)buffer.Length, out _))
+                        return 0;
+                    return BitConverter.ToUInt32(buffer, 32);
+                }
+                finally { CloseServiceHandle(svc); }
+            }
+            finally { CloseServiceHandle(scm); }
+        }
+
+        // --- Toolhelp snapshot: exe name without opening process ---
+        private const uint Th32csSnapProcess = 0x00000002;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(
+            uint flags, uint processId);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct ProcessEntry32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool Process32First(
+            IntPtr snapshot, ref ProcessEntry32 entry);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool Process32Next(
+            IntPtr snapshot, ref ProcessEntry32 entry);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        public static string? GetProcessExeName(uint processId)
+        {
+            IntPtr snapshot = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+            if (snapshot == new IntPtr(-1))
+                return null;
+            try
+            {
+                var entry = new ProcessEntry32
+                {
+                    dwSize = (uint)Marshal.SizeOf<ProcessEntry32>(),
+                    szExeFile = string.Empty,
+                };
+                if (!Process32First(snapshot, ref entry))
+                    return null;
+                do
+                {
+                    if (entry.th32ProcessID == processId)
+                        return entry.szExeFile;
+                } while (Process32Next(snapshot, ref entry));
+                return null;
+            }
+            finally { CloseHandle(snapshot); }
+        }
+
+        private static bool TryGetServerPid(
+            NamedPipeClientStream client, out uint pid, out string failureReason)
+        {
+            failureReason = string.Empty;
+            if (!GetNamedPipeServerProcessId(client.SafePipeHandle, out pid) ||
+                pid == 0)
+            {
+                failureReason = "could not identify pipe server process";
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Verify the pipe server is the registered Windows service
+        /// (exact PID match via SCM). This is the check for every
+        /// pipe that carries the master password. Falls back to
+        /// exe-name + Session 0 / trusted-path only when the
+        /// service is not registered (dev/console runs), never
+        /// when it is registered but the PID differs (squatter).
+        /// </summary>
+        public static bool IsExpectedService(
+            NamedPipeClientStream client, string serviceName,
+            string expectedExeName)
+            => IsExpectedService(client, out _, serviceName, expectedExeName);
+
+        public static bool IsExpectedService(
+            NamedPipeClientStream client, out string failureReason,
+            string serviceName, string expectedExeName)
+        {
+            if (!TryGetServerPid(client, out uint pid, out failureReason))
+                return false;
+
+            uint servicePid = GetServiceProcessId(serviceName, out bool registered);
+            if (servicePid != 0)
+            {
+                if (pid == servicePid)
+                {
+                    failureReason = string.Empty;
+                    return true;
+                }
+                failureReason =
+                    $"pipe server pid {pid} is not {serviceName} " +
+                    $"(service pid {servicePid}); possible pipe squatter";
+                return false;
+            }
+
+            if (registered)
+            {
+                // Registered service is stopped (or SCM query
+                // failed): whoever owns the pipe name now is not
+                // the service. Fail closed — never fall back to
+                // name/path checks for a password pipe.
+                failureReason =
+                    $"{serviceName} is registered but not running; " +
+                    $"refusing pipe server pid {pid}";
+                return false;
+            }
+
+            // Service not registered at all: dev or portable run.
+            // Require the expected exe in Session 0 or a trusted
+            // install location, as before.
+            return IsExpectedServerPid(pid, out failureReason, expectedExeName);
+        }
+
         public static bool IsExpectedServer(
             NamedPipeClientStream client, params string[] expectedExeNames)
             => IsExpectedServer(client, out _, expectedExeNames);
@@ -99,25 +290,32 @@ namespace SecureAppLocker.Core
             NamedPipeClientStream client, out string failureReason,
             params string[] expectedExeNames)
         {
+            if (!TryGetServerPid(client, out uint pid, out failureReason))
+                return false;
+            return IsExpectedServerPid(pid, out failureReason, expectedExeNames);
+        }
+
+        private static bool IsExpectedServerPid(
+            uint pid, out string failureReason, params string[] expectedExeNames)
+        {
             failureReason = string.Empty;
             try
             {
-                if (!GetNamedPipeServerProcessId(client.SafePipeHandle, out uint pid) ||
-                    pid == 0)
-                {
-                    failureReason = "could not identify pipe server process";
-                    return false;
-                }
-
-                if (!ProcessImage.TryGetImagePath(pid, out string exePath))
+                // Exe name from the Toolhelp snapshot: no process
+                // handle needed, works across privilege/session
+                // boundaries where OpenProcess is denied.
+                string? exeName = GetProcessExeName(pid);
+                string exePath = string.Empty;
+                if (exeName == null &&
+                    ProcessImage.TryGetImagePath(pid, out exePath))
+                    exeName = Path.GetFileName(exePath);
+                if (string.IsNullOrEmpty(exeName))
                 {
                     failureReason =
-                        $"could not read image path of pipe server pid {pid} " +
-                        $"(win32 {Marshal.GetLastWin32Error()})";
+                        $"could not identify pipe server pid {pid}";
                     return false;
                 }
 
-                string exeName = Path.GetFileName(exePath);
                 bool nameOk = false;
                 foreach (string expected in expectedExeNames)
                 {
@@ -141,21 +339,42 @@ namespace SecureAppLocker.Core
                     sessionId == 0)
                     return true;
 
-                // Console/dev runs: only trust binaries in locations a
-                // standard user cannot write to, or in our own install
-                // layout ({app}\UI, {app}\Manager, {app}\Service, ...).
-                string fullPath = Path.GetFullPath(exePath);
-                foreach (string root in TrustedRoots())
+                // Interactive server (UI/Manager): only trust
+                // binaries in locations a standard user cannot
+                // write to, or in our own install layout. If the
+                // image path cannot be read (elevated Manager from
+                // non-elevated tray), the exe name + same-session
+                // check is the fallback; those pipes carry no
+                // password (ACTIVATE / pause-clear notices only).
+                if (string.IsNullOrEmpty(exePath))
+                    ProcessImage.TryGetImagePath(pid, out exePath);
+                if (!string.IsNullOrEmpty(exePath))
                 {
-                    if (!string.IsNullOrEmpty(root) &&
-                        fullPath.StartsWith(
-                            Path.GetFullPath(root).TrimEnd('\\') + "\\",
-                            StringComparison.OrdinalIgnoreCase))
-                        return true;
+                    string fullPath = Path.GetFullPath(exePath);
+                    foreach (string root in TrustedRoots())
+                    {
+                        if (!string.IsNullOrEmpty(root) &&
+                            fullPath.StartsWith(
+                                Path.GetFullPath(root).TrimEnd('\\') + "\\",
+                                StringComparison.OrdinalIgnoreCase))
+                            return true;
+                    }
+                    failureReason =
+                        $"pipe server '{exePath}' (pid {pid}, session {sessionId}) " +
+                        "is not in Session 0 or a trusted install location";
+                    return false;
                 }
+
+                if (ProcessImage.TryGetSessionId(pid, out sessionId) &&
+                    ProcessImage.TryGetSessionId(
+                        (uint)System.Diagnostics.Process.GetCurrentProcess().Id,
+                        out uint ownSession) &&
+                    sessionId == ownSession)
+                    return true;
+
                 failureReason =
-                    $"pipe server '{exePath}' (pid {pid}, session {sessionId}) " +
-                    "is not in Session 0 or a trusted install location";
+                    $"pipe server '{exeName}' (pid {pid}, session {sessionId}) " +
+                    "image path unreadable and session mismatch";
                 return false;
             }
             catch (Exception ex)

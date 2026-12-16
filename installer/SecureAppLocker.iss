@@ -7,10 +7,10 @@
 ; projects into .\publish\Service, Manager, UI and RemoteAgent, and
 ; after scripts\generate-icons.py has produced the icon assets):
 ;
-;   ISCC.exe /DMyAppVersion=1.2.0 installer\SecureAppLocker.iss
+;   ISCC.exe /DMyAppVersion=1.2.1 installer\SecureAppLocker.iss
 ;
 ; Optional defines:
-;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.0)
+;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.1)
 ;   /DPublishDir=<path>    publish output root (default ..\publish)
 ;   /DOutputDir=<path>     installer output dir (default installer\Output)
 ;
@@ -20,13 +20,13 @@
 ; the setup log by this script). /ENROLL and /RELAYURL must be given
 ; together; there is no default relay address:
 ;
-;   SecureAppLocker-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+;   SecureAppLocker-Setup-1.2.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
 ;       /RELAYURL=https://relay.example.com /ENROLL=<pairing-code>
 ;
 ; See docs\INSTALLER.md for the full deployment + test guide.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.0"
+  #define MyAppVersion "1.2.1"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -276,12 +276,50 @@ begin
     Log('Timed out waiting for service ' + Name + ' to stop');
 end;
 
-procedure KillProcess(const ImageName: String);
+function ProcessIsRunning(const ImageName: String): Boolean;
 var
-  ResultCode: Integer;
+  TmpFile: String;
+  ResultCode, I: Integer;
+  Lines: TArrayOfString;
 begin
-  RunTool(ExpandConstant('{sys}\taskkill.exe'),
-          '/IM "' + ImageName + '" /F', ResultCode);
+  Result := False;
+  TmpFile := ExpandConstant('{tmp}\sal-tasklist.txt');
+  if Exec(ExpandConstant('{cmd}'),
+          '/C ""' + ExpandConstant('{sys}\tasklist.exe') +
+          '" /FI "IMAGENAME eq ' + ImageName + '" /NH > "' +
+          TmpFile + '" 2>&1"',
+          '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if LoadStringsFromFile(TmpFile, Lines) then
+      for I := 0 to GetArrayLength(Lines) - 1 do
+        if Pos(Lowercase(ImageName), Lowercase(Lines[I])) > 0 then
+          Result := True;
+  end;
+  DeleteFile(TmpFile);
+end;
+
+{ Kill and PROVE the process is gone. An unverified taskkill let an
+  old UI survive an upgrade, hold the single-instance mutex, and
+  keep the old broken unlock path alive while setup reported
+  success. Returns False if the process is still running. }
+function KillProcess(const ImageName: String): Boolean;
+var
+  ResultCode, Tries: Integer;
+begin
+  for Tries := 0 to 9 do
+  begin
+    if not ProcessIsRunning(ImageName) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    RunTool(ExpandConstant('{sys}\taskkill.exe'),
+            '/IM "' + ImageName + '" /F', ResultCode);
+    Sleep(500);
+  end;
+  Result := not ProcessIsRunning(ImageName);
+  if not Result then
+    Log('Process ' + ImageName + ' is still running after taskkill');
 end;
 
 { ---------- service registration ---------- }
@@ -295,6 +333,16 @@ begin
     Program Files, and an unquoted service path with spaces is both
     a start-up failure risk and a classic privilege-escalation hole. }
   BinPath := ExpandConstant('{app}\') + ExeRelPath;
+  { A service still running here (failure-recovery restart, manual
+    start) would keep the OLD binary alive: sc config only changes
+    the next start, and sc start then returns 1056. Stop it first
+    so the binary that starts below is provably the new one. }
+  if ServiceExists(Name) and (not ServiceIsStopped(Name)) then
+  begin
+    Log('Service ' + Name + ' running at configure time; stopping it');
+    if not StopServiceAndWait(Name) then
+      ServicesFailed := True;
+  end;
   if ServiceExists(Name) then
   begin
     { Upgrade / repair: point the existing service at the (possibly new)
@@ -347,9 +395,14 @@ begin
   end
   else
   begin
-    if (ResultCode <> 0) and (ResultCode <> 1056) then { 1056 = already running }
+    if ResultCode <> 0 then
+    begin
+      { 1056 (already running) is NOT success here: it means an
+        old binary survived and the new one never started. }
       Log('sc start for service ' + Name + ' exited with ' +
-          IntToStr(ResultCode) + '; waiting to see if it reaches RUNNING');
+          IntToStr(ResultCode));
+      ServicesFailed := True;
+    end;
     { sc start returning is not proof the service stayed up: it can
       accept the start and exit a moment later. Only STATE 4
       (RUNNING) within about 15 s counts as started. }
@@ -951,8 +1004,14 @@ begin
       asks nicely first, this is the backstop for the tray companion
       (which has no main window to close). Services are already stopped,
       so killing the UI here cannot trigger lockdown mode. }
-    KillProcess('SecureAppLocker.UI.exe');
-    KillProcess('SecureAppLocker.Manager.exe');
+    if not KillProcess('SecureAppLocker.UI.exe') then
+      Result := 'The AppLock by Biplop tray companion could not be ' +
+                'closed. End SecureAppLocker.UI.exe in Task Manager ' +
+                'and run setup again.';
+    if (Result = '') and
+       (not KillProcess('SecureAppLocker.Manager.exe')) then
+      Result := 'The AppLock by Biplop Manager could not be closed. ' +
+                'Close it and run setup again.';
   end;
 end;
 
@@ -1146,8 +1205,10 @@ begin
     { Master password already verified in InitializeUninstall. }
     StopServiceAndWait(AgentServiceName);
     StopServiceAndWait(ServiceName);
-    KillProcess('SecureAppLocker.UI.exe');
-    KillProcess('SecureAppLocker.Manager.exe');
+    if not KillProcess('SecureAppLocker.UI.exe') then
+      Log('UI companion still running during uninstall');
+    if not KillProcess('SecureAppLocker.Manager.exe') then
+      Log('Manager still running during uninstall');
     if ServiceExists(AgentServiceName) then
       RunTool(ScExe, 'delete "' + AgentServiceName + '"', ResultCode);
     if ServiceExists(ServiceName) then

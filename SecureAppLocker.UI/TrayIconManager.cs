@@ -241,7 +241,7 @@ namespace SecureAppLocker.UI
 			{
 				using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
 				await client.ConnectAsync(1500);
-				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+				if (!PipeServerGuard.IsExpectedService(client, "SecureAppLockerService", "SecureAppLocker.Service.exe"))
 					return false;
 
 				using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -271,7 +271,7 @@ namespace SecureAppLocker.UI
 			{
 				using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
 				await client.ConnectAsync(1500);
-				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+				if (!PipeServerGuard.IsExpectedService(client, "SecureAppLockerService", "SecureAppLocker.Service.exe"))
 					return;
 
 				using var readTimeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -711,7 +711,7 @@ namespace SecureAppLocker.UI
 			{
 				using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
 				await client.ConnectAsync(2000);
-				if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+				if (!PipeServerGuard.IsExpectedService(client, "SecureAppLockerService", "SecureAppLocker.Service.exe"))
 					return;
 
 				// Force-closing protected apps happens before the

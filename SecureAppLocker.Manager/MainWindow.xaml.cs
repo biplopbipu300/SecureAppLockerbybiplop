@@ -776,6 +776,44 @@ namespace SecureAppLocker.Manager
                 ShowError(LocalizationManager.F("Protection.ServiceStopped",
                     "Windows service not running: {0}. Protection and remote unlock will not work until it is started (re-running setup repairs it).",
                     stopped));
+                return;
+            }
+            // Services claim RUNNING: prove the command pipe the
+            // password prompt uses actually answers, with the
+            // precise failure reason if not. Fire-and-forget; the
+            // banner updates when the ping returns.
+            _ = PingServiceForBannerAsync();
+        }
+
+        private async Task PingServiceForBannerAsync()
+        {
+            string? failure = null;
+            try
+            {
+                using var client = new NamedPipeClientStream(".", "SecureAppLocker_CommandPipe", PipeDirection.InOut, PipeOptions.Asynchronous);
+                await client.ConnectAsync(2000);
+                if (!PipeServerGuard.IsExpectedService(client, out string guardReason,
+                        "SecureAppLockerService", "SecureAppLocker.Service.exe"))
+                {
+                    failure = guardReason;
+                }
+                else
+                {
+                    using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    string? reply = await PipeLineClient.SendAsync(client, "PING", timeout.Token);
+                    if (reply != "PONG")
+                        failure = $"unexpected reply '{reply ?? "none"}'";
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = $"{ex.GetType().Name}: {ex.Message}";
+            }
+            if (failure != null)
+            {
+                DispatcherQueue.TryEnqueue(() => ShowError(
+                    $"AppLock service is running but its unlock pipe does not answer ({failure}). " +
+                    "Local unlock will fail until this is fixed; re-running setup or restarting the PC usually repairs it."));
             }
         }
 
@@ -3254,7 +3292,7 @@ namespace SecureAppLocker.Manager
                 await client.ConnectAsync(1500);
 
                 // VERIFY_MASTER carries the master password.
-                if (!PipeServerGuard.IsExpectedServer(client, "SecureAppLocker.Service.exe"))
+                if (!PipeServerGuard.IsExpectedService(client, "SecureAppLockerService", "SecureAppLocker.Service.exe"))
                     return null;
 
                 using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));

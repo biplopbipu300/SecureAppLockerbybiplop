@@ -585,7 +585,7 @@
 
 									<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
 										<TextBlock Text="AppLock by Biplop" Style="{ThemeResource SubtitleTextBlockStyle}" FontWeight="SemiBold" />
-										<TextBlock x:Name="AboutVersionText" Text="Version 1.2.0" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+										<TextBlock x:Name="AboutVersionText" Text="Version 1.2.1" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 										<TextBlock Text="System-level application locker for Windows by Biplop. Based on the original SecureAppLocker by Osman Onur Koç (MIT License)." local:Loc.Key="About.Tagline" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
 									</StackPanel>
 

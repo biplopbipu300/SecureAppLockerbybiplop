@@ -5,6 +5,37 @@ based on the original SecureAppLocker by Osman Onur Koç, MIT).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [Semantic Versioning](https://semver.org).
 
+## [1.2.1] — 2026-12-16
+
+### Fixed
+- **Local unlock "Error contacting Service" (root cause):** the
+  pipe-server guard verified the SYSTEM service by opening its
+  process, which Windows denies to the non-elevated UI companion
+  even with PROCESS_QUERY_LIMITED_INFORMATION — so the guard
+  failed closed before the master password was ever sent, while
+  elevated Manager (config save, uninstall) worked. The guard now
+  verifies the pipe server PID against the registered Windows
+  service PID from the Service Control Manager (queryable by
+  standard users, unspoofable by a pipe squatter), with exe-name
+  lookup via Toolhelp snapshot instead of opening the process.
+  Every password-carrying pipe (UI prompt, tray/hotkey, Manager
+  login, config save, RemoteAgent) uses the service-PID check.
+- **Diagnostics:** service answers `PING`/`PONG`; Manager banner
+  pings the unlock pipe and shows the precise failure reason;
+  UI logs every pipe failure reason (never the password) to
+  `%LocalAppData%\SecureAppLocker\ui_crash.log`.
+- **Upgrade survival:** installer now proves the old UI/Manager
+  processes are gone (verified taskkill with poll, abort otherwise),
+  stops any service still running at configure time, and no longer
+  treats `sc start` 1056 (already running = old binary) as success.
+  The service watchdog only accepts a UI companion running from the
+  expected install path and terminates a wrong-path/old UI holding
+  the single-instance mutex.
+- Silent auto-unlock no longer spends PBKDF2 verifications on
+  candidates shorter than the 8-character master-password
+  minimum, and its debounce is 400 ms; password-gate wait is
+  aligned inside the client timeout.
+
 ## [1.2.0] — 2026-12-16
 
 Rebrand + overhaul fixes.

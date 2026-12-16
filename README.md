@@ -14,9 +14,9 @@ Cloudflare Workers' free plan, no card required.
 [![Platform](https://img.shields.io/badge/platform-Windows_10%20%7C%2011%20x64-0078D4.svg)]()
 [![Framework](https://img.shields.io/badge/.NET-10.0-512BD4.svg)]()
 [![UI](https://img.shields.io/badge/WinUI-3.0-0078D4.svg)]()
-[![Version](https://img.shields.io/badge/version-1.2.0-6D28D9.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.1-6D28D9.svg)](CHANGELOG.md)
 
-> **Status:** v1.2.0 — rebranded to **AppLock by Biplop** (violet
+> **Status:** v1.2.1 — rebranded to **AppLock by Biplop** (violet
 > `#6D28D9` → rose `#BE185D` palette across icons, Manager/prompt
 > accent, and the web app) on top of the v1.1.0 overhaul (local-unlock
 > pipe fix, Lock force-closes already-open protected programs,
@@ -87,7 +87,7 @@ Requirements: Windows 10 1809+ or Windows 11, **x64**, administrator
 rights to install. The installer is self-contained (no .NET runtime
 to pre-install); expect ~250 MB installed.
 
-1. Download `SecureAppLocker-Setup-1.2.0.exe` from the CI artifact /
+1. Download `SecureAppLocker-Setup-1.2.1.exe` from the CI artifact /
    release (see [docs/INSTALLER.md](docs/INSTALLER.md); the setup
    file name keeps the legacy SecureAppLocker name for CI
    compatibility). The installer is currently **unsigned**, so
@@ -102,7 +102,7 @@ to pre-install); expect ~250 MB installed.
    later in Manager (step 3 / Remote access below), not in the
    installer. Silent deployment may still pre-enroll:
    ```bat
-   SecureAppLocker-Setup-1.2.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+   SecureAppLocker-Setup-1.2.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
        /RELAYURL=https://<your-relay> /ENROLL=<one-time-pairing-code>
    ```
 3. **First run:** open **AppLock by Biplop Manager** (runs elevated).

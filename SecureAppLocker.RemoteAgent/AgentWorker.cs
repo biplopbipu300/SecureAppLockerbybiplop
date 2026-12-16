@@ -859,7 +859,7 @@ public sealed class AgentWorker : BackgroundService
         await client.ConnectAsync(3000, timeout.Token);
         // The unlock password rides this pipe: never send it to a
         // squatter on the pipe name.
-        if (!PipeServerGuard.IsExpectedServer(client, out string guardReason,
+        if (!PipeServerGuard.IsExpectedService(client, out string guardReason, "SecureAppLockerService",
                 "SecureAppLocker.Service.exe"))
             throw new InvalidOperationException(
                 $"Command pipe server is not the AppLock by Biplop service: {guardReason}");

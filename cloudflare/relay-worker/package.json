@@ -16,5 +16,5 @@
     "test": "node test/relay.test.mjs && node test/pwa.test.mjs"
   },
   "type": "module",
-  "version": "1.2.0"
+  "version": "1.2.1"
 }
