@@ -26,8 +26,13 @@ versions follow [Semantic Versioning](https://semver.org).
   Uninstaller simply rewrote the DACL and removed a fresh
   1.2.3 install (2 services, 1.2 GB) without the master
   password, while local unlock itself worked. Now: owner
-  SYSTEM, deny STOP/DELETE/WRITE_DAC/WRITE_OWNER to
-  Administrators (query + start only), OWNER RIGHTS deny,
+  SYSTEM, allow-only DACL (SYSTEM full; Administrators query +
+  start only; STOP/DELETE/WRITE_DAC/WRITE_OWNER/CHANGE_CONFIG
+  granted to nobody else — explicit deny ACEs were tried first
+  and blocked the service's own authenticated relax, because
+  the LocalSystem token carries the Administrators/Users group
+  SIDs; service-side DACL writes use the native API requesting
+  WRITE_DAC only, not `sc.exe`),
   DACL readback verified at install (setup fails loudly if it
   does not stick), both services re-assert the hardened DACL
   every 2 s and re-register peers hardened, install-folder

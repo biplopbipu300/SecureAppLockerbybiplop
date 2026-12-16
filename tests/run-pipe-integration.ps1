@@ -18,11 +18,13 @@ $ErrorActionPreference = 'Stop'
 # #43: GA expanded to explicit rights, O:SYG:SY omitted, audit
 # SACL appended), so exact-string matching false-fails a DACL
 # that is actually applied. Parse the DACL ACEs instead:
-#   deny  BA: WP SD WD WO   (stop/delete/write-dac/write-owner)
-#   deny  BU: WP SD
-#   deny  OW: WD WO         (owner-rights implicit grant revoked)
-#   allow BA: present, but none of WP SD DC WD WO (nor GA)
+# Allow-only hardened DACL (deny ACEs match group SIDs in the
+# LocalSystem token and block the service's own TAMPER_RELAX --
+# CI run #47, error 5):
 #   allow SY: present
+#   allow BA: present, but none of WP SD DC WD WO (nor GA)
+#   no other allow ACE grants WP/SD/DC/WD/WO/GA
+#   no deny ACE carries WP/SD/WD/WO
 function Test-HardenedDacl([string]$SdShow) {
     $daclStart = $SdShow.IndexOf('D:')
     if ($daclStart -lt 0) { return $false }
@@ -45,13 +47,6 @@ function Test-HardenedDacl([string]$SdShow) {
         }
     }
 
-    function Has-All([string]$Key, [string[]]$Codes) {
-        if (-not $rightsByAce.ContainsKey($Key)) { return $false }
-        foreach ($code in $Codes) {
-            if ($rightsByAce[$Key] -notcontains $code) { return $false }
-        }
-        return $true
-    }
     function Has-None([string]$Key, [string[]]$Codes) {
         if (-not $rightsByAce.ContainsKey($Key)) { return $false }
         foreach ($code in $Codes) {
@@ -60,11 +55,22 @@ function Test-HardenedDacl([string]$SdShow) {
         return $true
     }
 
-    return (Has-All  'D:BA' @('WP', 'SD', 'WD', 'WO')) -and
-           (Has-All  'D:BU' @('WP', 'SD')) -and
-           (Has-All  'D:OW' @('WD', 'WO')) -and
-           (Has-None 'A:BA' @('WP', 'SD', 'DC', 'WD', 'WO', 'GA')) -and
-           $rightsByAce.ContainsKey('A:SY')
+    if (-not $rightsByAce.ContainsKey('A:SY')) { return $false }
+    if (-not (Has-None 'A:BA' @('WP', 'SD', 'DC', 'WD', 'WO', 'GA'))) {
+        return $false
+    }
+    foreach ($key in $rightsByAce.Keys) {
+        $codes = $rightsByAce[$key]
+        $dangerous = @('WP', 'SD', 'WD', 'WO') |
+            Where-Object { $codes -contains $_ }
+        if ($key.StartsWith('D:')) {
+            if ($dangerous) { return $false }
+        } elseif ($key -ne 'A:SY') {
+            if ($dangerous -or $codes -contains 'DC' -or
+                $codes -contains 'GA') { return $false }
+        }
+    }
+    return $true
 }
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -126,11 +132,14 @@ try {
 
     # Hardened service DACL (keep SDDL in sync with
     # ServiceTamperGuard.HardenedSddl / installer): owner SYSTEM,
-    # deny STOP/DELETE/WRITE_DAC/WRITE_OWNER to Administrators.
-    # v1.2.3 left WRITE_DAC/WRITE_OWNER/CHANGE_CONFIG with admins
-    # and the creating admin as owner, so IObit simply rewrote
-    # the DACL and removed everything.
-    $hardened = 'O:SYG:SYD:(D;;WPSDWDWO;;;BA)(D;;WPSD;;;BU)(D;;WDWO;;;OW)(A;;GA;;;SY)(A;;CCLCSWRPLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)'
+    # allow-only -- STOP/DELETE/WRITE_DAC/WRITE_OWNER/
+    # CHANGE_CONFIG granted to SYSTEM only. v1.2.3 left
+    # WRITE_DAC/WRITE_OWNER/CHANGE_CONFIG with admins and the
+    # creating admin as owner, so IObit simply rewrote the DACL
+    # and removed everything; deny ACEs (first v1.2.4 attempt)
+    # matched group SIDs in the LocalSystem token and blocked
+    # TAMPER_RELAX itself (run #47).
+    $hardened = 'O:SYG:SYD:(A;;GA;;;SY)(A;;CCLCSWRPLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)'
     sc.exe sdset SecureAppLockerService $hardened
     if ($LASTEXITCODE -ne 0) { throw "sc sdset hardened failed ($LASTEXITCODE)" }
     $sdshow = (sc.exe sdshow SecureAppLockerService) -join ''
@@ -138,8 +147,8 @@ try {
     if (-not (Test-HardenedDacl $sdshow)) {
         throw "hardened DACL readback mismatch: $sdshow"
     }
-    # Even this admin runner must now be denied stop (deny ACE +
-    # no WRITE_DAC to rewrite it). TAMPER_RELAX in the cases
+    # Even this admin runner must now be denied stop (no STOP
+    # grant + no WRITE_DAC to rewrite it). TAMPER_RELAX below
     # below is the only way back.
     sc.exe stop SecureAppLockerService 2>$null | Out-Null
     Start-Sleep -Seconds 2

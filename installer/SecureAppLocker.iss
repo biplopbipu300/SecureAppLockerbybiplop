@@ -273,17 +273,19 @@ end;
   HardenedSddl below. Neither layer stops a knowledgeable admin
   (take-ownership / SeDebugPrivilege); only PPL/ELAM does. }
 { Hardened SDDL (keep in sync with ServiceTamperGuard.HardenedSddl;
-  CI asserts it): owner SYSTEM, deny STOP/DELETE/WRITE_DAC/
-  WRITE_OWNER to Administrators, deny STOP/DELETE to Users, deny
-  WRITE_DAC/WRITE_OWNER to OWNER RIGHTS (revokes the implicit
-  owner grant that let v1.2.3 be bypassed), Administrators keep
-  only query + start -- no CHANGE_CONFIG either. The only way
-  back is TAMPER_RELAX with the master password, verified by the
-  running service, which relaxes both DACLs as SYSTEM. }
+  CI asserts it): owner SYSTEM, ALLOW-ONLY. SYSTEM gets GA;
+  Administrators/interactive users get only query + start.
+  STOP/DELETE/WRITE_DAC/WRITE_OWNER/CHANGE_CONFIG are simply not
+  granted to anyone but SYSTEM. Explicit deny ACEs must NOT be
+  used: the LocalSystem token carries the Administrators/Users
+  group SIDs, so deny ACEs matched the service's own relax call
+  and TAMPER_RELAX failed with error 5 (CI run #47). The only
+  way back is TAMPER_RELAX with the master password, verified
+  by the running service, which relaxes both DACLs as SYSTEM
+  via the native API requesting WRITE_DAC only. }
 function HardenedSddl: String;
 begin
-  Result := 'O:SYG:SYD:(D;;WPSDWDWO;;;BA)(D;;WPSD;;;BU)' +
-    '(D;;WDWO;;;OW)(A;;GA;;;SY)' +
+  Result := 'O:SYG:SYD:(A;;GA;;;SY)' +
     '(A;;CCLCSWRPLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)';
 end;
 
@@ -319,9 +321,11 @@ end;
   (GA expanded to explicit rights, O:SYG:SY omitted, audit SACL
   appended -- CI run #43), so exact matching false-fails a DACL
   that is actually applied and would report ServicesFailed on
-  every good install. Parse the DACL ACEs instead: deny BA
-  WP/SD/WD/WO, deny BU WP/SD, deny OW WD/WO, allow BA present
-  with none of WP/SD/DC/WD/WO/GA, allow SY present. }
+  every good install. Parse the DACL ACEs instead (allow-only
+  form): allow SY present, allow BA present with none of
+  WP/SD/DC/WD/WO/GA, no other allow ACE grants those rights,
+  and no deny ACE carries WP/SD/WD/WO (the old deny form blocks
+  the service's own TAMPER_RELAX -- CI run #47). }
 function SddlAceField(const Ace: String;
   const FieldIndex: Integer): String;
 var
@@ -365,7 +369,8 @@ end;
 function SddlIsHardened(const SdShow: String): Boolean;
 var
   Dacl, Ace, AceType, Rights, Account: String;
-  DenyBA, DenyBU, DenyOW, AllowBA, AllowSY: String;
+  AllowBA, AllowSY: String;
+  BadDeny, BadAllow: Boolean;
   DPos, SaclPos, OpenPos, ClosePos: Integer;
 begin
   Result := False;
@@ -375,8 +380,8 @@ begin
   SaclPos := Pos('S:(', Dacl);
   if SaclPos > 0 then
     Dacl := Copy(Dacl, 1, SaclPos - 1);
-  DenyBA := ''; DenyBU := ''; DenyOW := '';
   AllowBA := ''; AllowSY := '';
+  BadDeny := False; BadAllow := False;
   while True do
   begin
     OpenPos := Pos('(', Dacl);
@@ -388,26 +393,32 @@ begin
     AceType := SddlAceField(Ace, 0);
     Rights := SddlAceField(Ace, 2);
     Account := SddlAceField(Ace, 5);
-    if (AceType = 'D') and (Account = 'BA') then
-      DenyBA := DenyBA + Rights
-    else if (AceType = 'D') and (Account = 'BU') then
-      DenyBU := DenyBU + Rights
-    else if (AceType = 'D') and (Account = 'OW') then
-      DenyOW := DenyOW + Rights
-    else if (AceType = 'A') and (Account = 'BA') then
-      AllowBA := AllowBA + Rights
-    else if (AceType = 'A') and (Account = 'SY') then
-      AllowSY := AllowSY + Rights;
+    if AceType = 'D' then
+    begin
+      if SddlRightsContain(Rights, 'WP') or
+         SddlRightsContain(Rights, 'SD') or
+         SddlRightsContain(Rights, 'WD') or
+         SddlRightsContain(Rights, 'WO') then
+        BadDeny := True;
+    end
+    else if AceType = 'A' then
+    begin
+      if Account = 'BA' then
+        AllowBA := AllowBA + Rights
+      else if Account = 'SY' then
+        AllowSY := AllowSY + Rights
+      else if SddlRightsContain(Rights, 'WP') or
+              SddlRightsContain(Rights, 'SD') or
+              SddlRightsContain(Rights, 'DC') or
+              SddlRightsContain(Rights, 'WD') or
+              SddlRightsContain(Rights, 'WO') or
+              SddlRightsContain(Rights, 'GA') then
+        BadAllow := True;
+    end;
   end;
   Result :=
-    SddlRightsContain(DenyBA, 'WP') and
-    SddlRightsContain(DenyBA, 'SD') and
-    SddlRightsContain(DenyBA, 'WD') and
-    SddlRightsContain(DenyBA, 'WO') and
-    SddlRightsContain(DenyBU, 'WP') and
-    SddlRightsContain(DenyBU, 'SD') and
-    SddlRightsContain(DenyOW, 'WD') and
-    SddlRightsContain(DenyOW, 'WO') and
+    (not BadDeny) and
+    (not BadAllow) and
     (AllowBA <> '') and
     not SddlRightsContain(AllowBA, 'WP') and
     not SddlRightsContain(AllowBA, 'SD') and

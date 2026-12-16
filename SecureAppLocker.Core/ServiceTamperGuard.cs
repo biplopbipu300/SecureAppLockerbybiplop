@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -22,11 +23,20 @@ namespace SecureAppLocker.Core
     /// tool could forge it and silence the watchdog.
     ///
     /// v1.2.4 design:
-    ///  - Hardened SDDL: owner SYSTEM, deny STOP/DELETE/WRITE_DAC/
-    ///    WRITE_OWNER to Administrators, deny STOP/DELETE to Users,
-    ///    deny WRITE_DAC/WRITE_OWNER to OWNER RIGHTS (revokes the
-    ///    implicit owner grant), Administrators keep only query +
-    ///    start. No DC, so binPath/start-type cannot be rewritten.
+    ///  - Hardened SDDL: owner SYSTEM, ALLOW-ONLY. SYSTEM gets GA;
+    ///    Administrators/interactive users get only query + start.
+    ///    STOP/DELETE/WRITE_DAC/WRITE_OWNER/CHANGE_CONFIG are
+    ///    simply not granted to anyone but SYSTEM, so admin tools
+    ///    are denied by absence. Explicit deny ACEs must NOT be
+    ///    used here: the LocalSystem token also carries the
+    ///    Administrators/Users group SIDs, and a deny ACE matching
+    ///    those groups is evaluated against the service's own
+    ///    relax/re-harden calls too -- CI run #47 proved it:
+    ///    sc.exe sdset as SYSTEM failed OpenService with error 5
+    ///    on its own hardened DACL, so TAMPER_RELAX could never
+    ///    succeed. (sc.exe also requests broader access than the
+    ///    WRITE_DAC it needs; service-side DACL writes therefore
+    ///    use the native API requesting WRITE_DAC only.)
     ///  - The ONLY way back is authenticated: the main service
     ///    accepts TAMPER_RELAX|&lt;master password or recovery code&gt;
     ///    on the command pipe (same lockout gate as unlock), then
@@ -57,9 +67,11 @@ namespace SecureAppLocker.Core
 
         // Keep in sync with installer/SecureAppLocker.iss and
         // tests/run-pipe-integration.ps1 (CI asserts this SDDL).
+        // Allow-only: see class doc. No deny ACEs -- they would
+        // match the Administrators/Users SIDs in the LocalSystem
+        // token and block the service relaxing its own DACL.
         public const string HardenedSddl =
-            "O:SYG:SYD:(D;;WPSDWDWO;;;BA)(D;;WPSD;;;BU)" +
-            "(D;;WDWO;;;OW)(A;;GA;;;SY)" +
+            "O:SYG:SYD:(A;;GA;;;SY)" +
             "(A;;CCLCSWRPLOCRRC;;;BA)(A;;CCLCSWLOCRRC;;;IU)";
 
         public const string RelaxedSddl =
@@ -100,6 +112,152 @@ namespace SecureAppLocker.Core
                 return (process.HasExited ? process.ExitCode : -1, output);
             }
             catch { return (-1, string.Empty); }
+        }
+
+        // --- Native service-DACL access (service-side only) ---
+        // sc.exe sdset opens the service requesting far more than
+        // WRITE_DAC, so against the hardened DACL OpenService
+        // itself fails with error 5 even for SYSTEM (CI run #47).
+        // Request exactly the one right each operation needs.
+        private const uint ScManagerConnect = 0x0001;
+        private const uint WriteDac = 0x00040000;
+        private const uint ReadControl = 0x00020000;
+        private const uint DaclSecurityInformation = 0x00000004;
+        private const uint SddlRevision1 = 1;
+
+        [DllImport("advapi32.dll", SetLastError = true,
+            CharSet = CharSet.Unicode)]
+        private static extern IntPtr OpenSCManager(
+            string? machineName, string? databaseName,
+            uint desiredAccess);
+
+        [DllImport("advapi32.dll", SetLastError = true,
+            CharSet = CharSet.Unicode)]
+        private static extern IntPtr OpenService(
+            IntPtr scManager, string serviceName, uint desiredAccess);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool CloseServiceHandle(IntPtr handle);
+
+        [DllImport("advapi32.dll", SetLastError = true,
+            CharSet = CharSet.Unicode)]
+        private static extern bool
+            ConvertStringSecurityDescriptorToSecurityDescriptor(
+                string stringSecurityDescriptor, uint stringSDRevision,
+                out IntPtr securityDescriptor,
+                out uint securityDescriptorSize);
+
+        [DllImport("advapi32.dll", SetLastError = true,
+            CharSet = CharSet.Unicode)]
+        private static extern bool
+            ConvertSecurityDescriptorToStringSecurityDescriptor(
+                IntPtr securityDescriptor, uint requestedStringSDRevision,
+                uint securityInformation, out IntPtr stringSecurityDescriptor,
+                out uint stringSecurityDescriptorLen);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool SetServiceObjectSecurity(
+            IntPtr service, uint securityInformation,
+            IntPtr securityDescriptor);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool QueryServiceObjectSecurity(
+            IntPtr service, uint securityInformation,
+            byte[] securityDescriptor, uint bufferSize,
+            out uint bytesNeeded);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr memory);
+
+        /// <summary>
+        /// Set a service DACL requesting WRITE_DAC only. Detail is
+        /// a single pipe-safe line naming the failing stage and
+        /// Win32 error; never contains any password.
+        /// </summary>
+        public static (bool ok, string detail) SetServiceDacl(
+            string serviceName, string sddl)
+        {
+            IntPtr scm = OpenSCManager(null, null, ScManagerConnect);
+            if (scm == IntPtr.Zero)
+                return (false, $"{serviceName} OpenSCManager " +
+                    $"failed win32 {Marshal.GetLastWin32Error()}");
+            try
+            {
+                IntPtr svc = OpenService(scm, serviceName, WriteDac);
+                if (svc == IntPtr.Zero)
+                    return (false, $"{serviceName} OpenService " +
+                        $"(WRITE_DAC) failed win32 " +
+                        $"{Marshal.GetLastWin32Error()}");
+                try
+                {
+                    if (!ConvertStringSecurityDescriptorToSecurityDescriptor(
+                            sddl, SddlRevision1, out IntPtr sd, out _))
+                        return (false, $"{serviceName} " +
+                            "ConvertStringSecurityDescriptor failed " +
+                            $"win32 {Marshal.GetLastWin32Error()}");
+                    try
+                    {
+                        if (!SetServiceObjectSecurity(svc,
+                                DaclSecurityInformation, sd))
+                            return (false, $"{serviceName} " +
+                                "SetServiceObjectSecurity failed " +
+                                $"win32 {Marshal.GetLastWin32Error()}");
+                        return (true, $"{serviceName} DACL set");
+                    }
+                    finally { LocalFree(sd); }
+                }
+                finally { CloseServiceHandle(svc); }
+            }
+            finally { CloseServiceHandle(scm); }
+        }
+
+        /// <summary>Current DACL as SDDL, or null on failure.</summary>
+        public static string? GetServiceDaclSddl(string serviceName)
+        {
+            IntPtr scm = OpenSCManager(null, null, ScManagerConnect);
+            if (scm == IntPtr.Zero)
+                return null;
+            try
+            {
+                IntPtr svc = OpenService(scm, serviceName, ReadControl);
+                if (svc == IntPtr.Zero)
+                    return null;
+                try
+                {
+                    var buffer = new byte[4096];
+                    if (!QueryServiceObjectSecurity(svc,
+                            DaclSecurityInformation, buffer,
+                            (uint)buffer.Length, out uint needed))
+                    {
+                        if (needed == 0 || needed > 65536)
+                            return null;
+                        buffer = new byte[needed];
+                        if (!QueryServiceObjectSecurity(svc,
+                                DaclSecurityInformation, buffer,
+                                (uint)buffer.Length, out _))
+                            return null;
+                    }
+                    // Pin the buffer: the descriptor is
+                    // self-relative, conversion reads it in place.
+                    var pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+                    try
+                    {
+                        if (!ConvertSecurityDescriptorToStringSecurityDescriptor(
+                                pin.AddrOfPinnedObject(), SddlRevision1,
+                                DaclSecurityInformation, out IntPtr text,
+                                out _))
+                            return null;
+                        try
+                        {
+                            return Marshal.PtrToStringUni(text);
+                        }
+                        finally { LocalFree(text); }
+                    }
+                    finally { pin.Free(); }
+                }
+                finally { CloseServiceHandle(svc); }
+            }
+            finally { CloseServiceHandle(scm); }
         }
 
         /// <summary>
@@ -151,15 +309,6 @@ namespace SecureAppLocker.Core
                     codes.Add(rights.Substring(i, 2));
             }
 
-            bool HasAll(string key, params string[] wanted)
-            {
-                if (!rightsByAce.TryGetValue(key, out var codes))
-                    return false;
-                foreach (string code in wanted)
-                    if (!codes.Contains(code))
-                        return false;
-                return true;
-            }
             bool HasNone(string key, params string[] unwanted)
             {
                 if (!rightsByAce.TryGetValue(key, out var codes))
@@ -170,17 +319,42 @@ namespace SecureAppLocker.Core
                 return true;
             }
 
-            return HasAll("D:BA", "WP", "SD", "WD", "WO") &&
-                   HasAll("D:BU", "WP", "SD") &&
-                   HasAll("D:OW", "WD", "WO") &&
-                   HasNone("A:BA", "WP", "SD", "DC", "WD", "WO", "GA") &&
-                   rightsByAce.ContainsKey("A:SY");
+            // Allow-only hardened DACL: SYSTEM fully allowed,
+            // Administrators present but granted none of the
+            // dangerous rights, and NO other allow ACE grants
+            // them either. Any deny ACE carrying WP/SD/WD/WO is
+            // the old (broken) form: it matches group SIDs in the
+            // LocalSystem token and blocks TAMPER_RELAX, so it
+            // counts as drifted and gets re-asserted.
+            if (!rightsByAce.ContainsKey("A:SY") ||
+                !HasNone("A:BA", "WP", "SD", "DC", "WD", "WO", "GA"))
+                return false;
+            foreach (var entry in rightsByAce)
+            {
+                bool dangerous =
+                    entry.Value.Contains("WP") ||
+                    entry.Value.Contains("SD") ||
+                    entry.Value.Contains("WD") ||
+                    entry.Value.Contains("WO");
+                if (entry.Key.StartsWith("D:", StringComparison.Ordinal))
+                {
+                    if (dangerous)
+                        return false;
+                }
+                else if (entry.Key != "A:SY" &&
+                         (dangerous || entry.Value.Contains("DC") ||
+                          entry.Value.Contains("GA")))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         public static bool IsHardened(string serviceName)
         {
-            var (code, output) = RunSc($"sdshow \"{serviceName}\"");
-            return code == 0 && IsHardenedSddl(output);
+            string? sddl = GetServiceDaclSddl(serviceName);
+            return sddl != null && IsHardenedSddl(sddl);
         }
 
         /// <summary>Re-assert the hardened DACL if it drifted.</summary>
@@ -193,12 +367,13 @@ namespace SecureAppLocker.Core
                 return;
             if (IsHardened(serviceName))
                 return;
-            var (code, _) = RunSc(
-                $"sdset \"{serviceName}\" {HardenedSddl}");
+            var (ok, detail) = SetServiceDacl(
+                serviceName, HardenedSddl);
             if (DateTime.UtcNow - lastLogUtc >= TimeSpan.FromMinutes(1))
             {
                 log($"TAMPER: service {serviceName} DACL was not " +
-                    $"hardened; re-asserted it (sc sdset exit {code}).");
+                    $"hardened; re-assert {(ok ? "succeeded" : "FAILED")}" +
+                    $" ({detail}).");
                 lastLogUtc = DateTime.UtcNow;
             }
         }
@@ -212,7 +387,7 @@ namespace SecureAppLocker.Core
         /// test creates only the main service; a partially removed
         /// install can lack the agent) is not a failure -- there
         /// is no DACL to relax and no watchdog to stop. v1.2.4
-        /// required both sdset calls to exit 0, so correct-password
+        /// required both DACL relaxes to succeed, so correct-password
         /// TAMPER_RELAX always returned ERROR wherever the agent
         /// service was absent (CI run #45). Detail is a single
         /// pipe-safe line for the ERROR reply; never contains the
@@ -229,19 +404,11 @@ namespace SecureAppLocker.Core
                     serviceName, out bool registered);
                 if (!registered)
                     return (true, $"{serviceName} not registered, skipped");
-                var (code, output) = RunSc(
-                    $"sdset \"{serviceName}\" {RelaxedSddl}");
-                if (code == 0)
-                    return (true, $"{serviceName} relaxed");
-                string reason = output
-                    .Replace('|', ' ')
-                    .Replace('\r', ' ')
-                    .Replace('\n', ' ')
-                    .Trim();
-                if (reason.Length > 160)
-                    reason = reason.Substring(0, 160);
-                return (false,
-                    $"{serviceName} sdset exit {code}: {reason}");
+                var (ok, detail) = SetServiceDacl(
+                    serviceName, RelaxedSddl);
+                return ok
+                    ? (true, $"{serviceName} relaxed")
+                    : (false, detail);
             }
 
             // Agent first: its watchdog would otherwise restart us.
@@ -313,7 +480,7 @@ namespace SecureAppLocker.Core
                         RunSc($"failureflag \"{peerServiceName}\" 1");
                         // Re-registered peer must not come back with
                         // the default (admin-full) DACL.
-                        RunSc($"sdset \"{peerServiceName}\" {HardenedSddl}");
+                        SetServiceDacl(peerServiceName, HardenedSddl);
                     }
                     else if (!throttled)
                     {
