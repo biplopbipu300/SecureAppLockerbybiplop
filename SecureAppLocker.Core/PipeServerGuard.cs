@@ -16,7 +16,9 @@ namespace SecureAppLocker.Core
     /// closed before the password was even sent ("Error contacting
     /// Service" on local unlock, dead tray/hotkey). OpenProcess with
     /// PROCESS_QUERY_LIMITED_INFORMATION + QueryFullProcessImageName
-    /// is explicitly allowed for this and needs no elevation.
+    /// is denied for SYSTEM services (win32 5); only used for
+    /// non-service interactive servers, never as a required
+    /// check for the registered service.
     /// </summary>
     public static class ProcessImage
     {
@@ -146,13 +148,20 @@ namespace SecureAppLocker.Core
                 }
                 try
                 {
-                    // SERVICE_STATUS_PROCESS is 9 DWORDs; dwProcessId
-                    // is the last one (offset 32).
+                    // SERVICE_STATUS_PROCESS layout (9 DWORDs):
+                    // dwServiceType, dwCurrentState,
+                    // dwControlsAccepted, dwWin32ExitCode,
+                    // dwServiceSpecificExitCode, dwCheckPoint,
+                    // dwWaitHint, dwProcessId, dwServiceFlags.
+                    // dwProcessId is therefore at offset 28, NOT
+                    // 32 (that is dwServiceFlags, normally 0 --
+                    // reading it made v1.2.1 think the registered
+                    // service was stopped and fail closed).
                     var buffer = new byte[64];
                     if (!QueryServiceStatusEx(svc, ScStatusProcessInfo,
                             buffer, (uint)buffer.Length, out _))
                         return 0;
-                    return BitConverter.ToUInt32(buffer, 32);
+                    return BitConverter.ToUInt32(buffer, 28);
                 }
                 finally { CloseServiceHandle(svc); }
             }

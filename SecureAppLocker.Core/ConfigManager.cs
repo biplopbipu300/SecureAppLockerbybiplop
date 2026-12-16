@@ -328,8 +328,8 @@ namespace SecureAppLocker.Core
 
             // Never hand the full config (password hash included) to a
             // squatter on the config pipe name.
-            if (!PipeServerGuard.IsExpectedService(pipeClient, "SecureAppLockerService", "SecureAppLocker.Service.exe"))
-                throw new Exception("Config pipe server is not the AppLock by Biplop service.");
+            if (!PipeServerGuard.IsExpectedService(pipeClient, out string guardReason, "SecureAppLockerService", "SecureAppLocker.Service.exe"))
+                throw new Exception($"Config pipe server is not the AppLock by Biplop service: {guardReason}");
 
             string jsonPayload = System.Text.Json.JsonSerializer.Serialize(config, JsonOptions);
             // Shared raw-byte helper (reader+writer on one pipe can

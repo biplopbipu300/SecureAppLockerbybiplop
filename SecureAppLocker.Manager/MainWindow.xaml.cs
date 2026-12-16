@@ -160,7 +160,22 @@ namespace SecureAppLocker.Manager
                     Margin = new Thickness(0, 8, 0, 0),
                     TextWrapping = TextWrapping.Wrap
                 };
-                var stackPanel = new StackPanel { Children = { passwordBox, errorTextBlock } };
+                var copyDiagnosticsButton = new Button
+                {
+                    Content = "Copy diagnostics",
+                    Margin = new Thickness(0, 8, 0, 0),
+                    HorizontalAlignment = HorizontalAlignment.Left
+                };
+                copyDiagnosticsButton.Click += async (_, _) =>
+                {
+                    string diagnostics = await BuildDiagnosticsAsync();
+                    var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                    dp.SetText(diagnostics);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                    errorTextBlock.Text = "Diagnostics copied to clipboard (no password included).";
+                    errorTextBlock.Visibility = Visibility.Visible;
+                };
+                var stackPanel = new StackPanel { Children = { passwordBox, errorTextBlock, copyDiagnosticsButton } };
 
                 var dialog = new ContentDialog
                 {
@@ -277,7 +292,7 @@ namespace SecureAppLocker.Manager
                                 passwordBox.Password = string.Empty;
                                 errorTextBlock.Text = reply == "BUSY"
                                     ? LocalizationManager.T("Auth.ServiceBusy", "Service is busy, try again in a moment.")
-                                    : LocalizationManager.T("Auth.ServiceUnavailable", "Cannot reach the AppLock by Biplop service. Check that the service is running, then try again.");
+                                    : $"Cannot reach the AppLock by Biplop service: {_lastCommandPipeError ?? "no reply from service"}. Use Copy diagnostics and send the result for support.";
                                 errorTextBlock.Visibility = Visibility.Visible;
                             }
                         }
@@ -3284,6 +3299,8 @@ namespace SecureAppLocker.Manager
         }
 
 
+        private static string? _lastCommandPipeError;
+
         private static async Task<string?> SendCommandPipeRequestAsync(string request)
         {
             try
@@ -3292,16 +3309,54 @@ namespace SecureAppLocker.Manager
                 await client.ConnectAsync(1500);
 
                 // VERIFY_MASTER carries the master password.
-                if (!PipeServerGuard.IsExpectedService(client, "SecureAppLockerService", "SecureAppLocker.Service.exe"))
+                if (!PipeServerGuard.IsExpectedService(client, out string guardReason, "SecureAppLockerService", "SecureAppLocker.Service.exe"))
+                {
+                    _lastCommandPipeError = $"pipe guard rejected service: {guardReason}";
                     return null;
+                }
 
                 using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
-                return await PipeLineClient.SendAsync(client, request, timeout.Token);
+                string? reply = await PipeLineClient.SendAsync(client, request, timeout.Token);
+                _lastCommandPipeError = reply == null ? "service sent no reply" : null;
+                return reply;
             }
-            catch
+            catch (Exception ex)
             {
+                _lastCommandPipeError = $"{ex.GetType().Name}: {ex.Message}";
                 return null;
             }
+        }
+
+        private static async Task<string> BuildDiagnosticsAsync()
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("AppLock by Biplop diagnostics (no password included)");
+            sb.AppendLine($"Manager version: {System.Reflection.Assembly.GetExecutingAssembly().GetName().Version}");
+            sb.AppendLine($"Time: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            foreach (string name in new[] { "SecureAppLockerService", "SecureAppLockerRemoteAgent" })
+            {
+                uint pid = PipeServerGuard.GetServiceProcessId(name, out bool registered);
+                sb.AppendLine($"{name}: registered={registered} pid={pid}");
+            }
+            sb.AppendLine($"Last command-pipe error: {_lastCommandPipeError ?? "none"}");
+            string? ping = await SendCommandPipeRequestAsync("PING");
+            sb.AppendLine($"PING reply: {ping ?? "none"}");
+            sb.AppendLine($"Pipe error after PING: {_lastCommandPipeError ?? "none"}");
+            try
+            {
+                string log = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "SecureAppLocker", "ui_crash.log");
+                if (System.IO.File.Exists(log))
+                {
+                    string[] lines = System.IO.File.ReadAllLines(log);
+                    sb.AppendLine("ui_crash.log last lines:");
+                    foreach (string line in lines.Skip(Math.Max(0, lines.Length - 10)))
+                        sb.AppendLine(line);
+                }
+            }
+            catch { }
+            return sb.ToString();
         }
 
         private const int SW_RESTORE = 9;

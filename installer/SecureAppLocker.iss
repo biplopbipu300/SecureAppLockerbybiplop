@@ -7,10 +7,10 @@
 ; projects into .\publish\Service, Manager, UI and RemoteAgent, and
 ; after scripts\generate-icons.py has produced the icon assets):
 ;
-;   ISCC.exe /DMyAppVersion=1.2.1 installer\SecureAppLocker.iss
+;   ISCC.exe /DMyAppVersion=1.2.2 installer\SecureAppLocker.iss
 ;
 ; Optional defines:
-;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.1)
+;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.2)
 ;   /DPublishDir=<path>    publish output root (default ..\publish)
 ;   /DOutputDir=<path>     installer output dir (default installer\Output)
 ;
@@ -20,13 +20,13 @@
 ; the setup log by this script). /ENROLL and /RELAYURL must be given
 ; together; there is no default relay address:
 ;
-;   SecureAppLocker-Setup-1.2.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+;   SecureAppLocker-Setup-1.2.2.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
 ;       /RELAYURL=https://relay.example.com /ENROLL=<pairing-code>
 ;
 ; See docs\INSTALLER.md for the full deployment + test guide.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.1"
+  #define MyAppVersion "1.2.2"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"

@@ -5,6 +5,30 @@ based on the original SecureAppLocker by Osman Onur Koç, MIT).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [Semantic Versioning](https://semver.org).
 
+## [1.2.2] — 2026-12-16
+
+### Fixed
+- **Local unlock still failing in 1.2.1 (SCM offset bug):**
+  `QueryServiceStatusEx` parsing read `dwProcessId` at byte
+  offset 32, which is actually `dwServiceFlags` (normally 0).
+  The guard therefore believed the registered service was
+  stopped and failed closed, so Manager login and the unlock
+  prompt still could not reach the service while it was running.
+  Correct offset is 28. Image-path reading is never required
+  when the SCM PID matches.
+- **Precise errors + diagnostics:** Manager login now shows the
+  exact pipe-guard rejection reason instead of a generic
+  "cannot reach service", and the login dialog has a one-click
+  Copy diagnostics button (versions, service PIDs, PING result,
+  last log lines; never the password).
+
+### Added
+- **Windows CI pipe integration test** (`tests/`): registers
+  the real service, then verifies PING and VERIFY_MASTER
+  (correct + wrong password) through the same guard/client code
+  as the UI under a restricted token. See
+  `docs/ci-integration-test.md` for the workflow step to add.
+
 ## [1.2.1] — 2026-12-16
 
 ### Fixed
