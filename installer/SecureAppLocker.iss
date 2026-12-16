@@ -314,6 +314,110 @@ begin
     DeleteFile(FlagPath);
 end;
 
+{ Semantic hardened-DACL readback. Never compare sdshow output
+  to HardenedSddl textually: Windows normalizes SDDL on readback
+  (GA expanded to explicit rights, O:SYG:SY omitted, audit SACL
+  appended -- CI run #43), so exact matching false-fails a DACL
+  that is actually applied and would report ServicesFailed on
+  every good install. Parse the DACL ACEs instead: deny BA
+  WP/SD/WD/WO, deny BU WP/SD, deny OW WD/WO, allow BA present
+  with none of WP/SD/DC/WD/WO/GA, allow SY present. }
+function SddlAceField(const Ace: String;
+  const FieldIndex: Integer): String;
+var
+  I, Field, Start: Integer;
+begin
+  Result := '';
+  Field := 0;
+  Start := 1;
+  for I := 1 to Length(Ace) + 1 do
+  begin
+    if (I > Length(Ace)) or (Ace[I] = ';') then
+    begin
+      if Field = FieldIndex then
+      begin
+        Result := Copy(Ace, Start, I - Start);
+        Exit;
+      end;
+      Field := Field + 1;
+      Start := I + 1;
+    end;
+  end;
+end;
+
+function SddlRightsContain(const Rights, Code: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  I := 1;
+  while I + 1 <= Length(Rights) do
+  begin
+    if Copy(Rights, I, 2) = Code then
+    begin
+      Result := True;
+      Exit;
+    end;
+    I := I + 2;
+  end;
+end;
+
+function SddlIsHardened(const SdShow: String): Boolean;
+var
+  Dacl, Ace, AceType, Rights, Account: String;
+  DenyBA, DenyBU, DenyOW, AllowBA, AllowSY: String;
+  DPos, SaclPos, OpenPos, ClosePos: Integer;
+begin
+  Result := False;
+  DPos := Pos('D:(', SdShow);
+  if DPos = 0 then Exit;
+  Dacl := Copy(SdShow, DPos + 2, Length(SdShow));
+  SaclPos := Pos('S:(', Dacl);
+  if SaclPos > 0 then
+    Dacl := Copy(Dacl, 1, SaclPos - 1);
+  DenyBA := ''; DenyBU := ''; DenyOW := '';
+  AllowBA := ''; AllowSY := '';
+  while True do
+  begin
+    OpenPos := Pos('(', Dacl);
+    if OpenPos = 0 then Break;
+    ClosePos := Pos(')', Dacl);
+    if ClosePos = 0 then Break;
+    Ace := Copy(Dacl, OpenPos + 1, ClosePos - OpenPos - 1);
+    Delete(Dacl, 1, ClosePos);
+    AceType := SddlAceField(Ace, 0);
+    Rights := SddlAceField(Ace, 2);
+    Account := SddlAceField(Ace, 5);
+    if (AceType = 'D') and (Account = 'BA') then
+      DenyBA := DenyBA + Rights
+    else if (AceType = 'D') and (Account = 'BU') then
+      DenyBU := DenyBU + Rights
+    else if (AceType = 'D') and (Account = 'OW') then
+      DenyOW := DenyOW + Rights
+    else if (AceType = 'A') and (Account = 'BA') then
+      AllowBA := AllowBA + Rights
+    else if (AceType = 'A') and (Account = 'SY') then
+      AllowSY := AllowSY + Rights;
+  end;
+  Result :=
+    SddlRightsContain(DenyBA, 'WP') and
+    SddlRightsContain(DenyBA, 'SD') and
+    SddlRightsContain(DenyBA, 'WD') and
+    SddlRightsContain(DenyBA, 'WO') and
+    SddlRightsContain(DenyBU, 'WP') and
+    SddlRightsContain(DenyBU, 'SD') and
+    SddlRightsContain(DenyOW, 'WD') and
+    SddlRightsContain(DenyOW, 'WO') and
+    (AllowBA <> '') and
+    not SddlRightsContain(AllowBA, 'WP') and
+    not SddlRightsContain(AllowBA, 'SD') and
+    not SddlRightsContain(AllowBA, 'DC') and
+    not SddlRightsContain(AllowBA, 'WD') and
+    not SddlRightsContain(AllowBA, 'WO') and
+    not SddlRightsContain(AllowBA, 'GA') and
+    (AllowSY <> '');
+end;
+
 function ServiceDaclIsHardened(const Name: String): Boolean;
 var
   TmpFile: String;
@@ -332,8 +436,9 @@ begin
   begin
     for I := 0 to GetArrayLength(Lines) - 1 do
       Output := Output + Lines[I];
-    Result := (Pos('O:SY', Output) > 0) and
-              (Pos('(D;;WPSDWDWO;;;BA)', Output) > 0);
+    Result := SddlIsHardened(Output);
+    if not Result then
+      Log('sdshow for ' + Name + ': ' + Output);
   end;
   DeleteFile(TmpFile);
 end;

@@ -102,12 +102,85 @@ namespace SecureAppLocker.Core
             catch { return (-1, string.Empty); }
         }
 
+        /// <summary>
+        /// Semantic hardened-DACL check on sdshow output. Never
+        /// compare against <see cref="HardenedSddl"/> textually:
+        /// Windows normalizes SDDL on readback (GA expanded to
+        /// explicit rights, owner/group omitted, audit SACL
+        /// appended -- CI run #43), so exact matching reports a
+        /// correctly hardened DACL as drifted and re-asserts it
+        /// every tick. Parse the DACL ACEs instead.
+        /// </summary>
+        public static bool IsHardenedSddl(string sdShow)
+        {
+            int daclStart = sdShow.IndexOf("D:", StringComparison.Ordinal);
+            if (daclStart < 0)
+                return false;
+            string dacl = sdShow.Substring(daclStart + 2);
+            int saclStart = dacl.IndexOf("S:(", StringComparison.Ordinal);
+            if (saclStart >= 0)
+                dacl = dacl.Substring(0, saclStart);
+
+            // Aggregate two-letter rights codes per
+            // "<type>:<account>"; normalization may split an
+            // account across several ACEs.
+            var rightsByAce =
+                new System.Collections.Generic.Dictionary<string,
+                    System.Collections.Generic.HashSet<string>>();
+            int pos = 0;
+            while (pos < dacl.Length)
+            {
+                int open = dacl.IndexOf('(', pos);
+                if (open < 0) break;
+                int close = dacl.IndexOf(')', open);
+                if (close < 0) break;
+                string[] fields = dacl
+                    .Substring(open + 1, close - open - 1)
+                    .Split(';');
+                pos = close + 1;
+                if (fields.Length < 6)
+                    continue;
+                string key = fields[0] + ":" + fields[5];
+                if (!rightsByAce.TryGetValue(key, out var codes))
+                {
+                    codes = new System.Collections.Generic.HashSet<string>();
+                    rightsByAce[key] = codes;
+                }
+                string rights = fields[2];
+                for (int i = 0; i + 1 < rights.Length; i += 2)
+                    codes.Add(rights.Substring(i, 2));
+            }
+
+            bool HasAll(string key, params string[] wanted)
+            {
+                if (!rightsByAce.TryGetValue(key, out var codes))
+                    return false;
+                foreach (string code in wanted)
+                    if (!codes.Contains(code))
+                        return false;
+                return true;
+            }
+            bool HasNone(string key, params string[] unwanted)
+            {
+                if (!rightsByAce.TryGetValue(key, out var codes))
+                    return false;
+                foreach (string code in unwanted)
+                    if (codes.Contains(code))
+                        return false;
+                return true;
+            }
+
+            return HasAll("D:BA", "WP", "SD", "WD", "WO") &&
+                   HasAll("D:BU", "WP", "SD") &&
+                   HasAll("D:OW", "WD", "WO") &&
+                   HasNone("A:BA", "WP", "SD", "DC", "WD", "WO", "GA") &&
+                   rightsByAce.ContainsKey("A:SY");
+        }
+
         public static bool IsHardened(string serviceName)
         {
             var (code, output) = RunSc($"sdshow \"{serviceName}\"");
-            return code == 0 &&
-                   output.Contains("O:SY") &&
-                   output.Contains("(D;;WPSDWDWO;;;BA)");
+            return code == 0 && IsHardenedSddl(output);
         }
 
         /// <summary>Re-assert the hardened DACL if it drifted.</summary>

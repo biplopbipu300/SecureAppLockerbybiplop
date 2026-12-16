@@ -12,6 +12,61 @@
 # path, and the verdict comes back through a result file (runas
 # does not reliably wait for or report the child's exit code).
 $ErrorActionPreference = 'Stop'
+
+# Semantic hardened-DACL check. Never compare sdshow output to
+# the SDDL we set: Windows normalizes it on readback (CI run
+# #43: GA expanded to explicit rights, O:SYG:SY omitted, audit
+# SACL appended), so exact-string matching false-fails a DACL
+# that is actually applied. Parse the DACL ACEs instead:
+#   deny  BA: WP SD WD WO   (stop/delete/write-dac/write-owner)
+#   deny  BU: WP SD
+#   deny  OW: WD WO         (owner-rights implicit grant revoked)
+#   allow BA: present, but none of WP SD DC WD WO (nor GA)
+#   allow SY: present
+function Test-HardenedDacl([string]$SdShow) {
+    $daclStart = $SdShow.IndexOf('D:')
+    if ($daclStart -lt 0) { return $false }
+    $dacl = $SdShow.Substring($daclStart + 2)
+    $saclStart = $dacl.IndexOf('S:(')
+    if ($saclStart -ge 0) { $dacl = $dacl.Substring(0, $saclStart) }
+
+    # Aggregate rights per "<type>:<account>"; an account may
+    # legitimately appear in more than one ACE after Windows
+    # normalization.
+    $rightsByAce = @{}
+    foreach ($match in [regex]::Matches($dacl, '\(([^)]*)\)')) {
+        $fields = $match.Groups[1].Value -split ';'
+        if ($fields.Count -lt 6) { continue }
+        $key = "$($fields[0]):$($fields[5])"
+        if (-not $rightsByAce.ContainsKey($key)) { $rightsByAce[$key] = @() }
+        $rights = $fields[2]
+        for ($i = 0; $i + 1 -lt $rights.Length; $i += 2) {
+            $rightsByAce[$key] += $rights.Substring($i, 2)
+        }
+    }
+
+    function Has-All([string]$Key, [string[]]$Codes) {
+        if (-not $rightsByAce.ContainsKey($Key)) { return $false }
+        foreach ($code in $Codes) {
+            if ($rightsByAce[$Key] -notcontains $code) { return $false }
+        }
+        return $true
+    }
+    function Has-None([string]$Key, [string[]]$Codes) {
+        if (-not $rightsByAce.ContainsKey($Key)) { return $false }
+        foreach ($code in $Codes) {
+            if ($rightsByAce[$Key] -contains $code) { return $false }
+        }
+        return $true
+    }
+
+    return (Has-All  'D:BA' @('WP', 'SD', 'WD', 'WO')) -and
+           (Has-All  'D:BU' @('WP', 'SD')) -and
+           (Has-All  'D:OW' @('WD', 'WO')) -and
+           (Has-None 'A:BA' @('WP', 'SD', 'DC', 'WD', 'WO', 'GA')) -and
+           $rightsByAce.ContainsKey('A:SY')
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 $pw = 'CiTest-Password-123'
 $stage = Join-Path $env:SystemDrive 'sal-pipe-test'
@@ -80,7 +135,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "sc sdset hardened failed ($LASTEXITCODE)" }
     $sdshow = (sc.exe sdshow SecureAppLockerService) -join ''
     Write-Host "sdshow: $sdshow"
-    if ($sdshow -notmatch 'O:SY' -or $sdshow -notmatch [regex]::Escape('(D;;WPSDWDWO;;;BA)')) {
+    if (-not (Test-HardenedDacl $sdshow)) {
         throw "hardened DACL readback mismatch: $sdshow"
     }
     # Even this admin runner must now be denied stop (deny ACE +
@@ -118,7 +173,8 @@ try {
     # relaxed, so the finally-block stop/delete can proceed --
     # proving legit upgrade/uninstall is not bricked.
     $sdshow = (sc.exe sdshow SecureAppLockerService) -join ''
-    if ($sdshow -match [regex]::Escape('(D;;WPSDWDWO;;;BA)')) {
+    Write-Host "sdshow after TAMPER_RELAX: $sdshow"
+    if (Test-HardenedDacl $sdshow) {
         throw "DACL still hardened after TAMPER_RELAX: $sdshow"
     }
     Write-Host 'ALL PIPE INTEGRATION TESTS PASSED'
