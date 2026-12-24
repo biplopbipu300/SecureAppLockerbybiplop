@@ -1411,7 +1411,7 @@ begin
 end;
 
 { Bare flag support: /CLEANINSTALL carries no =value, which
-  {param:...} cannot distinguish from absent. }
+  the param constant cannot distinguish from absent. }
 function HasSetupParam(const Name: String): Boolean;
 var
   I: Integer;
