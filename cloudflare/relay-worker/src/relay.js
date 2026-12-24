@@ -991,6 +991,14 @@ export class RelayDO {
     if (!this.csrfOk(request)) return error(400, "Missing request header.");
     const user = await this.currentUser(request);
     if (!user) return error(401, "Not signed in.");
+    // Lock-all previously had no rate limit and bypassed the
+    // per-device command buckets: a stolen session could spam
+    // signed dispatches + audit writes and burn DO quota.
+    const lockAllKey = `lockall:${user.id}`;
+    if (!this.rateLimit(lockAllKey, 20, 60_000)) {
+      return tooManyRequests("Too many lock-all requests. Wait a moment and retry.",
+        this.retryAfterSeconds(lockAllKey, 60_000));
+    }
     const rows = this.all("SELECT * FROM devices WHERE revoked = 0")
       .filter((row) => this.permissions(user, row.id).canLock);
     // Parallel: sequential dispatch would take 20 s x N devices
@@ -1478,6 +1486,12 @@ export class RelayDO {
     const changed = !previous || previous.json !== comparable;
     const now = Date.now();
     if (!force && !changed && previous && now - previous.at < STATUS_WRITE_THROTTLE_MS) {
+      return;
+    }
+    // Changed-status spam (alternating two snapshots) previously
+    // wrote SQLite + broadcast on every message. Hard floor:
+    // at most one status write per second per device.
+    if (!force && previous && now - previous.at < 1000) {
       return;
     }
     this.statusWrites.set(deviceId, { at: now, json: comparable });

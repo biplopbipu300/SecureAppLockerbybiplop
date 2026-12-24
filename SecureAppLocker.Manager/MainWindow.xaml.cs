@@ -584,19 +584,35 @@ namespace SecureAppLocker.Manager
                     // upgrading any legacy DPAPI value.
                     tempConfig.EncryptedRecoveryCode = PasswordHasher.Hash(recoveryCodeBox.Text.Trim());
 
-                    bool success = await ConfigManager.SaveConfigViaIPCAsync(tempConfig);
-                    if (success)
+                    // SaveConfigViaIPCAsync throws on failure (it
+                    // never returns false): unhandled here it
+                    // crashed Manager on the forgotten-password +
+                    // service-down path and never completed the
+                    // deferral.
+                    try
                     {
-                        _config = tempConfig;
-                        isRecovered = true;
-                        dialog.Hide();
+                        bool success = await ConfigManager.SaveConfigViaIPCAsync(tempConfig);
+                        if (success)
+                        {
+                            _config = tempConfig;
+                            isRecovered = true;
+                            dialog.Hide();
+                        }
+                        else
+                        {
+                            errorTextBlock.Text = LocalizationManager.T("Common.SaveIpcFailed", "Failed to save configuration via IPC.");
+                            errorTextBlock.Visibility = Visibility.Visible;
+                        }
                     }
-                    else
+                    catch (Exception ex)
                     {
-                        errorTextBlock.Text = LocalizationManager.T("Common.SaveIpcFailed", "Failed to save configuration via IPC.");
+                        errorTextBlock.Text = LocalizationManager.T("Common.SaveIpcFailed", "Failed to save configuration via IPC.") + " " + ex.Message;
                         errorTextBlock.Visibility = Visibility.Visible;
                     }
-                    deferral.Complete();
+                    finally
+                    {
+                        deferral.Complete();
+                    }
                 }
             };
 

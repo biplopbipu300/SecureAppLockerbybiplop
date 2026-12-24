@@ -117,6 +117,15 @@ namespace SecureAppLocker.UI
 
 		public void UpdatePrompt(string appKey, string displayName, string targetPath)
 		{
+			// Same app re-triggered (double-click, auto-relaunch)
+			// while its prompt is up: keep the typed password and
+			// just refocus -- wiping mid-type was pure jitter.
+			if (_isPromptActive &&
+				string.Equals(_appKey, appKey, StringComparison.OrdinalIgnoreCase))
+			{
+				ShowAndFocus();
+				return;
+			}
 			CancelAutoUnlockCheck();
 			int sessionId = ++_promptSessionId;
 			_isVerifying = false;
@@ -146,7 +155,7 @@ namespace SecureAppLocker.UI
 				PasswordInput.Header = string.Empty;
 			}
 
-			ExtractAndDisplayIcon(targetPath);
+			ExtractAndDisplayIcon(targetPath, sessionId);
 			_ = RefreshUiSettingsAsync(sessionId);
 		}
 
@@ -183,7 +192,7 @@ namespace SecureAppLocker.UI
 			}
 		}
 
-		private async void ExtractAndDisplayIcon(string targetPath)
+		private async void ExtractAndDisplayIcon(string targetPath, int sessionId)
 		{
 			try
 			{
@@ -204,6 +213,7 @@ namespace SecureAppLocker.UI
 
 						var bitmapImage = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
 						await bitmapImage.SetSourceAsync(memStream);
+						if (sessionId != _promptSessionId) return;
 
 						AppIconImage.Source = bitmapImage;
 						AppIconImage.Visibility = Visibility.Visible;
@@ -403,6 +413,8 @@ namespace SecureAppLocker.UI
 			string? response = await SendVerificationRequestAsync("GET_UI_SETTINGS");
 			if (sessionId != _promptSessionId || !_isPromptActive)
 				return;
+			if (string.IsNullOrWhiteSpace(response))
+				return; // keep current language/lockout state
 
 			bool autoUnlock = false;
 			string langCode = LocalizationManager.DefaultLanguageCode;
@@ -508,10 +520,10 @@ namespace SecureAppLocker.UI
 			if (token.IsCancellationRequested || sessionId != _promptSessionId || !_isPromptActive || _isVerifying)
 				return;
 
-			if (response == "SUCCESS")
+			if (response == "SUCCESS" || response == "SUCCESS_RESUMED")
 			{
 				_isVerifying = true;
-				CompleteUnlock();
+				CompleteUnlock(resumed: response == "SUCCESS_RESUMED");
 			}
 			else if (response != null && response.StartsWith("LOCKED_OUT|", StringComparison.Ordinal) &&
 				int.TryParse(response.Substring("LOCKED_OUT|".Length), out int lockoutSec) && lockoutSec > 0)
@@ -574,7 +586,7 @@ namespace SecureAppLocker.UI
 			return response;
 		}
 
-		private void CompleteUnlock()
+		private void CompleteUnlock(bool resumed = false)
 		{
 			CancelAutoUnlockCheck();
 			_isPromptActive = false;
@@ -586,7 +598,9 @@ namespace SecureAppLocker.UI
 			PasswordInput.Password = string.Empty;
 			this.AppWindow.Hide();
 
-			if (!string.IsNullOrEmpty(launchTarget))
+			// resumed: service already resumed the suspended app;
+			// launching again would open a second instance.
+			if (!resumed && !string.IsNullOrEmpty(launchTarget))
 			{
 				try
 				{
@@ -638,10 +652,10 @@ namespace SecureAppLocker.UI
 				return;
 			}
 
-			if (response == "SUCCESS")
+			if (response == "SUCCESS" || response == "SUCCESS_RESUMED")
 			{
 				ClearLockoutCountdown(focusInput: false);
-				CompleteUnlock();
+				CompleteUnlock(resumed: response == "SUCCESS_RESUMED");
 			}
 			else if (response != null && response.StartsWith("LOCKED_OUT|", StringComparison.Ordinal) &&
 				int.TryParse(response.Substring("LOCKED_OUT|".Length), out int lockoutSec) && lockoutSec > 0)

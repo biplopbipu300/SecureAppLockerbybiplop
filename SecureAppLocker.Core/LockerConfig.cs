@@ -44,7 +44,7 @@ namespace SecureAppLocker.Core
         
         public string UnlockMode { get; set; } = "AppSpecific";
         public int TimeoutMinutes { get; set; } = 5;
-        public int PollingIntervalMs { get; set; } = 300;
+        public int PollingIntervalMs { get; set; } = 100;
         // PBKDF2 hash (see PasswordHasher). Empty = first-run setup
         // required; there is no default password. Legacy installs may
         // hold a DPAPI blob here until upgraded on successful verify.

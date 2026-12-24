@@ -7,10 +7,10 @@
 ; projects into .\publish\Service, Manager, UI and RemoteAgent, and
 ; after scripts\generate-icons.py has produced the icon assets):
 ;
-;   ISCC.exe /DMyAppVersion=1.2.4 installer\SecureAppLocker.iss
+;   ISCC.exe /DMyAppVersion=1.2.5 installer\SecureAppLocker.iss
 ;
 ; Optional defines:
-;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.4)
+;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.5)
 ;   /DPublishDir=<path>    publish output root (default ..\publish)
 ;   /DOutputDir=<path>     installer output dir (default installer\Output)
 ;
@@ -20,13 +20,13 @@
 ; the setup log by this script). /ENROLL and /RELAYURL must be given
 ; together; there is no default relay address:
 ;
-;   SecureAppLocker-Setup-1.2.4.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+;   SecureAppLocker-Setup-1.2.5.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
 ;       /RELAYURL=https://relay.example.com /ENROLL=<pairing-code>
 ;
 ; See docs\INSTALLER.md for the full deployment + test guide.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.4"
+  #define MyAppVersion "1.2.5"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -210,6 +210,17 @@ begin
   end;
   Result := -1;
   StatePos := Pos('STATE', Output);
+  if StatePos = 0 then
+  begin
+    { Localized label (STATUS/ETAT/ESTADO/...): the state code is
+      the second " : <digit>" field, after TYPE. }
+    StatePos := Pos(' : ', Output);
+    if StatePos > 0 then
+      StatePos := Pos(' : ', Copy(Output, StatePos + 3, Length(Output)));
+    if StatePos > 0 then
+      { Land so the +5 digit scan below starts on the code. }
+      StatePos := StatePos + Pos(' : ', Output);
+  end;
   if StatePos > 0 then
   begin
     I := StatePos + 5;
@@ -499,7 +510,7 @@ var
 begin
   Result := False;
   TmpFile := ExpandConstant('{tmp}\sal-relax-pw.txt');
-  if not SaveStringToFile(TmpFile, Password, False) then Exit;
+  if not SaveStringToUTF8File(TmpFile, Password, False) then Exit;
   if Exec(ExpandConstant('{app}\{#ServiceExe}'),
           '--request-tamper-relax "' + TmpFile + '"', '',
           SW_HIDE, ewWaitUntilTerminated, ResultCode) then
@@ -1461,6 +1472,11 @@ begin
       'AppLock by Biplop remote agent: outbound relay connection for ' +
       'remote lock/unlock. No inbound ports.',
       '{#AgentExe}');
+    { Restore tamper layers BEFORE reporting failure: raising
+      first left the watchdog paused and the app folder without
+      delete-deny on every failed silent install. }
+    SetTamperGuardPause(False);
+    ApplyAppFolderDeleteDeny(True);
     if WizardSilent then
     begin
       { Silent deployment must not report success when the services
@@ -1485,9 +1501,6 @@ begin
       if EnrollmentError <> '' then
         MsgBox(EnrollmentError, mbError, MB_OK);
     end;
-    { Services configured and DACL-hardened; watchdog live again. }
-    SetTamperGuardPause(False);
-    ApplyAppFolderDeleteDeny(True);
   end;
 end;
 
@@ -1506,7 +1519,7 @@ var
 begin
   Result := False;
   TmpFile := ExpandConstant('{tmp}\sal-uninstall-pw.txt');
-  if not SaveStringToFile(TmpFile, Password, False) then Exit;
+  if not SaveStringToUTF8File(TmpFile, Password, False) then Exit;
   if Exec(ExpandConstant('{app}\{#ServiceExe}'),
           '--verify-uninstall "' + TmpFile + '"', '',
           SW_HIDE, ewWaitUntilTerminated, ResultCode) then

@@ -107,9 +107,22 @@ namespace SecureAppLocker.Core
                 using var process = Process.Start(psi);
                 if (process == null)
                     return (-1, string.Empty);
-                string output = process.StandardOutput.ReadToEnd();
-                process.WaitForExit(15000);
-                return (process.HasExited ? process.ExitCode : -1, output);
+                // Drain BOTH streams concurrently and enforce the
+                // timeout: ReadToEnd-before-WaitForExit with an
+                // unread stderr deadlocked forever if sc.exe wrote
+                // >4 KB to stderr or hung -- and RelaxAll runs
+                // under the password gate, so one hang locked out
+                // every unlock until service restart.
+                var stdoutTask = process.StandardOutput.ReadToEndAsync();
+                var stderrTask = process.StandardError.ReadToEndAsync();
+                if (!process.WaitForExit(15000))
+                {
+                    try { process.Kill(entireProcessTree: true); } catch { }
+                    return (-1, string.Empty);
+                }
+                string output = stdoutTask.GetAwaiter().GetResult();
+                _ = stderrTask.GetAwaiter().GetResult();
+                return (process.ExitCode, output);
             }
             catch { return (-1, string.Empty); }
         }
@@ -396,7 +409,6 @@ namespace SecureAppLocker.Core
         public static (bool ok, string detail) RelaxAll(
             Action<string> log)
         {
-            Pause(TimeSpan.FromMinutes(30));
 
             (bool ok, string detail) RelaxOne(string serviceName)
             {
@@ -414,15 +426,35 @@ namespace SecureAppLocker.Core
             // Agent first: its watchdog would otherwise restart us.
             var agent = RelaxOne(AgentServiceName);
             var main = RelaxOne(MainServiceName);
+            bool ok = agent.ok && main.ok;
+            // Pause the watchdog only once relax actually worked;
+            // pausing first left a 30-minute unguarded window on
+            // failure.
+            if (ok)
+                Pause(TimeSpan.FromMinutes(30));
             PipeServerGuard.GetServiceProcessId(
                 AgentServiceName, out bool agentRegistered);
-            if (agentRegistered)
+            bool agentStopped = !agentRegistered;
+            if (agentRegistered && ok)
+            {
                 RunSc($"stop \"{AgentServiceName}\"");
-            string detail = $"{agent.detail}; {main.detail}";
+                // Confirm, don't assume: a still-running agent
+                // re-hardens both DACLs within seconds and setup
+                // then fails despite a SUCCESS reply.
+                for (int i = 0; i < 50; i++)
+                {
+                    uint pid = PipeServerGuard.GetServiceProcessId(
+                        AgentServiceName, out _);
+                    if (pid == 0) { agentStopped = true; break; }
+                    System.Threading.Thread.Sleep(200);
+                }
+            }
+            string detail = $"{agent.detail}; {main.detail}" +
+                (agentStopped ? "" : "; agent did not stop");
             log("Tamper protection relax after master-password " +
                 $"verification: {detail}; agent stop " +
                 (agentRegistered ? "requested." : "skipped."));
-            return (agent.ok && main.ok, detail);
+            return (ok && agentStopped, detail);
         }
 
         /// <summary>

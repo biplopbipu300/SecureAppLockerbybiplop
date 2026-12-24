@@ -225,21 +225,47 @@ namespace SecureAppLocker.Core
                 }
             }
 
+            if (TryParseConfigFile(configPath, out config))
+                return true;
+
+            // config.dat.bak is written on every save as the last
+            // known-good copy; until now nothing ever read it, so
+            // one torn/corrupt config silently disabled protection
+            // AND made TAMPER_RELAX/uninstall verification fail
+            // (no hash to verify against). Fall back to it and
+            // restore it over the corrupt file when writable.
+            string backupPath = configPath + ".bak";
+            if (TryParseConfigFile(backupPath, out config))
+            {
+                Console.WriteLine("config.dat unreadable; recovered from config.dat.bak.");
+                try { File.Copy(backupPath, configPath, overwrite: true); }
+                catch { /* read-only caller: recovery in memory still counts */ }
+                return true;
+            }
+
+            config = Normalize(new LockerConfig());
+            return false;
+        }
+
+        private static bool TryParseConfigFile(string path, out LockerConfig config)
+        {
+            config = Normalize(new LockerConfig());
+            if (!File.Exists(path))
+                return false;
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 try
                 {
-                    using var fs = new FileStream(configPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                     using var reader = new StreamReader(fs, Encoding.UTF8);
                     string json = reader.ReadToEnd();
-
                     var parsed = JsonSerializer.Deserialize<LockerConfig>(json, JsonOptions);
                     if (parsed != null)
                     {
                         config = Normalize(parsed);
                         return true;
                     }
-                    break;
+                    return false;
                 }
                 catch (IOException) when (attempt < 2)
                 {
@@ -247,12 +273,10 @@ namespace SecureAppLocker.Core
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"Error loading config: {ex.Message}");
-                    break;
+                    Console.WriteLine($"Error loading config {path}: {ex.Message}");
+                    return false;
                 }
             }
-
-            config = Normalize(new LockerConfig());
             return false;
         }
 

@@ -48,6 +48,18 @@ namespace SecureAppLocker.Service
 		[System.Runtime.InteropServices.DllImport("kernel32.dll")]
 		private static extern int WTSGetActiveConsoleSessionId();
 
+		[System.Runtime.InteropServices.DllImport("ntdll.dll")]
+		private static extern int NtSuspendProcess(IntPtr processHandle);
+
+		[System.Runtime.InteropServices.DllImport("ntdll.dll")]
+		private static extern int NtResumeProcess(IntPtr processHandle);
+
+		[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, EntryPoint = "OpenProcess")]
+		private static extern IntPtr OpenProcessHandle(uint access, bool inherit, int pid);
+
+		[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, EntryPoint = "CloseHandle")]
+		private static extern bool CloseHandleNative(IntPtr handle);
+
 		[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
 		private static extern bool GetNamedPipeClientProcessId(
 			System.Runtime.InteropServices.SafeHandle pipe, out uint clientProcessId);
@@ -63,6 +75,22 @@ namespace SecureAppLocker.Service
 		private readonly ConcurrentDictionary<int, bool> _safePids;
 		
 		private readonly ConcurrentDictionary<string, DateTime> _pendingTrustedRuns;
+		// Seamless unlock: a detected protected app is SUSPENDED
+		// (frozen before it can be used), not killed. Correct
+		// password resumes the very same process instantly -- no
+		// splash screen, no lost state, no relaunch jitter.
+		// Cancel / prompt expiry / explicit lock kills it.
+		// appKey -> suspended instances (pid, startTicks, expiry).
+		private readonly ConcurrentDictionary<string, List<(int Pid, long StartTicks, DateTime ExpiryUtc)>> _suspended =
+			new ConcurrentDictionary<string, List<(int, long, DateTime)>>(StringComparer.OrdinalIgnoreCase);
+		private readonly object _suspendedLock = new object();
+		// exe path -> matched appKey ("" = no match), so the watcher
+		// does not re-read version-info metadata for every new
+		// process on every tick. Cleared when config changes.
+		private readonly ConcurrentDictionary<int, DateTime> _inspectRetryAfter =
+			new ConcurrentDictionary<int, DateTime>();
+		private readonly ConcurrentDictionary<string, string> _metadataVerdicts =
+			new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		
 		private readonly object _promptLock = new object();
 		private readonly object _usbLock = new object();
@@ -90,7 +118,7 @@ namespace SecureAppLocker.Service
 		private string _activeUsbLabel = string.Empty;
 		private int _usbRecheckRequested = 1;
 
-		private LockerConfig _appConfig = new LockerConfig();
+		private volatile LockerConfig _appConfig = new LockerConfig();
 
 		public Worker(ILogger<Worker> logger)
 		{
@@ -123,8 +151,29 @@ namespace SecureAppLocker.Service
 					_logger.LogWarning("Config file unreadable; keeping last known-good configuration.");
 					return;
 				}
+				var oldConfig = _appConfig;
 				Interlocked.Exchange(ref _appConfig, newConfig);
 				Interlocked.Exchange(ref _usbRecheckRequested, 1);
+				// Disk-side changes (manual edit, backup restore,
+				// installer) must not leave stale immunity behind:
+				// if security-relevant fields changed, clear the
+				// same caches UPDATE_CONFIG clears. The service's
+				// own pause/lock saves do not trip this.
+				bool securityChanged =
+					oldConfig.IsActive != newConfig.IsActive ||
+					!string.Equals(oldConfig.MasterPasswordHash, newConfig.MasterPasswordHash, StringComparison.Ordinal) ||
+					oldConfig.ProtectedApps.Count != newConfig.ProtectedApps.Count ||
+					oldConfig.ProtectedApps.Exists(a => !newConfig.ProtectedApps.Exists(b =>
+						string.Equals(a.Name, b.Name, StringComparison.OrdinalIgnoreCase) && a.IsEnabled == b.IsEnabled));
+				if (securityChanged)
+				{
+					_authCache.Clear();
+					_approvedPids.Clear();
+					_safePids.Clear();
+					_knownPids.Clear();
+					_pendingTrustedRuns.Clear();
+					_metadataVerdicts.Clear();
+				}
 				NotifyTrayStatusChanged();
 				_logger.LogInformation($"Config loaded. Mode: {_appConfig.UnlockMode}, Protected Apps: {_appConfig.ProtectedApps.Count}");
 			}
@@ -318,8 +367,15 @@ namespace SecureAppLocker.Service
 						{
 							if (proc.SessionId != sessionId)
 								continue;
-							if (ProcessImage.TryGetImagePath((uint)proc.Id, out string uiPath) &&
-								string.Equals(Path.GetFullPath(uiPath), expectedUiExe,
+							bool pathRead = ProcessImage.TryGetImagePath((uint)proc.Id, out string uiPath);
+							if (!pathRead)
+							{
+								// Unreadable path is not proof of a wrong
+								// binary: killing here looped the legit
+								// UI every tick. Assume it is ours.
+								uiRunning = true;
+							}
+							else if (string.Equals(Path.GetFullPath(uiPath), expectedUiExe,
 									StringComparison.OrdinalIgnoreCase))
 							{
 								uiRunning = true;
@@ -408,11 +464,11 @@ namespace SecureAppLocker.Service
 		private async Task StartSessionLockWatcherAsync(CancellationToken token)
 		{
 			_logger.LogInformation("WTS Active Polling for Session Lock started.");
-			bool wasLocked = false;
+			bool? wasLocked = null;
 			
 			while (!token.IsCancellationRequested)
 			{
-				bool isLocked = false;
+				bool? isLocked = null;
 				int sessionId = WTSGetActiveConsoleSessionId();
 				
 				if (sessionId != unchecked((int)0xFFFFFFFF))
@@ -427,10 +483,16 @@ namespace SecureAppLocker.Service
 							if (bytesReturned >= offset + 4)
 							{
 								int sessionFlags = System.Runtime.InteropServices.Marshal.ReadInt32(buffer, offset);
-								if (sessionFlags == 1 /* WTS_SESSIONSTATE_LOCK */)
-								{
+								// wtsapi32.h: WTS_SESSIONSTATE_LOCK = 0,
+								// WTS_SESSIONSTATE_UNLOCK = 1,
+								// WTS_SESSIONSTATE_UNKNOWN = 0xFFFFFFFF.
+								// (v1.2.4 had this inverted: Win+L never
+								// relocked, unlocking Windows force-closed
+								// protected apps.)
+								if (sessionFlags == 0)
 									isLocked = true;
-								}
+								else if (sessionFlags == 1)
+									isLocked = false;
 							}
 						}
 					}
@@ -447,13 +509,15 @@ namespace SecureAppLocker.Service
 					}
 				}
 
-				if (isLocked && !wasLocked)
+				if (isLocked == true && wasLocked == false)
 				{
 					_logger.LogInformation("Windows Session Locked (WTS Polling). Invalidating all credential caches...");
-					Relock("Windows session locked");
+					try { Relock("Windows session locked"); }
+					catch (Exception ex) { _logger.LogError($"Relock on session lock failed: {ex.Message}"); }
 				}
-				
-				wasLocked = isLocked;
+
+				if (isLocked.HasValue)
+					wasLocked = isLocked;
 				await Task.Delay(1000, token); // Poll every 1 second
 			}
 		}
@@ -605,6 +669,7 @@ namespace SecureAppLocker.Service
 					}
 				}
 
+				ExpireSuspended();
 				bool isTimedPaused = currentConfig.PausedUntilUtc.HasValue && DateTime.UtcNow < currentConfig.PausedUntilUtc.Value;
 
 				if (currentConfig.IsActive && !string.IsNullOrEmpty(currentConfig.MasterPasswordHash) && !isTimedPaused && currentConfig.ProtectedApps.Count > 0)
@@ -630,6 +695,11 @@ namespace SecureAppLocker.Service
 					}
 
 					var activeApps = currentConfig.ProtectedApps.Where(a => a.IsEnabled).ToList();
+					// Precomputed once per tick: direct name -> appKey.
+					var directNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+					foreach (var a in activeApps)
+						directNames[System.IO.Path.GetFileNameWithoutExtension(a.Name)] =
+							System.IO.Path.GetFileNameWithoutExtension(a.Name).ToLowerInvariant();
 					var allProcs = Process.GetProcesses();
 
 					foreach (var p in allProcs)
@@ -654,6 +724,9 @@ namespace SecureAppLocker.Service
 						}
 
 						if (_safePids.ContainsKey(p.Id) || _knownPids.ContainsKey(p.Id))
+							continue;
+						if (_inspectRetryAfter.TryGetValue(p.Id, out DateTime retryAt) &&
+							DateTime.UtcNow < retryAt)
 							continue;
 
 						string procPath = string.Empty;
@@ -696,13 +769,20 @@ namespace SecureAppLocker.Service
 						string matchedAppKey = string.Empty;
 						string matchedProcName = p.ProcessName;
 
-						var directMatch = activeApps.FirstOrDefault(a =>
-							p.ProcessName.Equals(System.IO.Path.GetFileNameWithoutExtension(a.Name), StringComparison.OrdinalIgnoreCase));
-
-						if (directMatch != null)
+						bool inspectionFailed = false;
+						if (directNames.TryGetValue(p.ProcessName, out string? directKey))
 						{
 							isTarget = true;
-							matchedAppKey = System.IO.Path.GetFileNameWithoutExtension(directMatch.Name).ToLowerInvariant();
+							matchedAppKey = directKey;
+						}
+						else if (!string.IsNullOrEmpty(procPath) &&
+							_metadataVerdicts.TryGetValue(procPath, out string? cachedKey))
+						{
+							if (!string.IsNullOrEmpty(cachedKey))
+							{
+								isTarget = true;
+								matchedAppKey = cachedKey;
+							}
 						}
 						else
 						{
@@ -734,15 +814,24 @@ namespace SecureAppLocker.Service
 										isTarget = true;
 										matchedAppKey = System.IO.Path.GetFileNameWithoutExtension(metaMatch.Name).ToLowerInvariant();
 									}
-								}
+								if (!string.IsNullOrEmpty(filePath))
+									_metadataVerdicts[filePath] = matchedAppKey;
 							}
-							catch { }
+							else inspectionFailed = true;
+							}
+							catch { inspectionFailed = true; }
 						}
 
 						if (isTarget)
 						{
 							_knownPids.TryAdd(p.Id, 1);
 							HandleDetectedProcess(p, matchedAppKey, matchedProcName);
+						}
+						else if (inspectionFailed)
+						{
+							// Could not inspect (elevated/transient): never cache
+							// a permanent safe verdict. Retry in 5 s.
+							_inspectRetryAfter[p.Id] = DateTime.UtcNow.AddSeconds(5);
 						}
 						else
 						{
@@ -839,6 +928,130 @@ namespace SecureAppLocker.Service
 			catch { try { p.Kill(); } catch { } }
 		}
 
+		private const uint ProcessSuspendResume = 0x0800;
+
+		private static bool TrySuspendProcess(int pid)
+		{
+			IntPtr handle = OpenProcessHandle(ProcessSuspendResume, false, pid);
+			if (handle == IntPtr.Zero) return false;
+			try { return NtSuspendProcess(handle) == 0; }
+			finally { CloseHandleNative(handle); }
+		}
+
+		private static bool TryResumeProcess(int pid)
+		{
+			IntPtr handle = OpenProcessHandle(ProcessSuspendResume, false, pid);
+			if (handle == IntPtr.Zero) return false;
+			try { return NtResumeProcess(handle) == 0; }
+			finally { CloseHandleNative(handle); }
+		}
+
+		private void TrackSuspended(string appKey, Process p)
+		{
+			long startTicks = 0;
+			try { startTicks = p.StartTime.Ticks; } catch { }
+			lock (_suspendedLock)
+			{
+				var list = _suspended.GetOrAdd(appKey,
+					_ => new List<(int, long, DateTime)>());
+				list.RemoveAll(e => e.Pid == p.Id);
+				list.Add((p.Id, startTicks, DateTime.UtcNow.AddMinutes(2)));
+			}
+		}
+
+		// Resume suspended instances for an appKey (or all when
+		// null). Returns how many actually resumed; identity is
+		// re-verified by start time so a reused PID is never
+		// resumed/killed by mistake.
+		private int ResumeSuspended(string? appKey)
+		{
+			int resumed = 0;
+			lock (_suspendedLock)
+			{
+				foreach (string key in _suspended.Keys.ToList())
+				{
+					if (appKey != null &&
+						!string.Equals(key, appKey, StringComparison.OrdinalIgnoreCase))
+						continue;
+					if (!_suspended.TryRemove(key, out var list)) continue;
+					foreach (var entry in list)
+					{
+						try
+						{
+							using var proc = Process.GetProcessById(entry.Pid);
+							if (entry.StartTicks != 0 &&
+								proc.StartTime.Ticks != entry.StartTicks)
+								continue;
+							if (TryResumeProcess(entry.Pid))
+							{
+								_approvedPids[entry.Pid] = key;
+								_knownPids[entry.Pid] = 1;
+								resumed++;
+							}
+						}
+						catch { /* already exited */ }
+					}
+				}
+			}
+			return resumed;
+		}
+
+		private void KillSuspended(string? appKey)
+		{
+			lock (_suspendedLock)
+			{
+				foreach (string key in _suspended.Keys.ToList())
+				{
+					if (appKey != null &&
+						!string.Equals(key, appKey, StringComparison.OrdinalIgnoreCase))
+						continue;
+					if (!_suspended.TryRemove(key, out var list)) continue;
+					foreach (var entry in list)
+					{
+						try
+						{
+							using var proc = Process.GetProcessById(entry.Pid);
+							if (entry.StartTicks != 0 &&
+								proc.StartTime.Ticks != entry.StartTicks)
+								continue;
+							KillProcessTree(proc);
+						}
+						catch { }
+					}
+				}
+			}
+		}
+
+		// Prompt abandoned (no cancel, no unlock): suspended apps
+		// must not stay frozen forever or be resumable later.
+		private void ExpireSuspended()
+		{
+			lock (_suspendedLock)
+			{
+				foreach (string key in _suspended.Keys.ToList())
+				{
+					if (!_suspended.TryGetValue(key, out var list)) continue;
+					var expired = list.Where(e => DateTime.UtcNow >= e.ExpiryUtc).ToList();
+					if (expired.Count == 0) continue;
+					list.RemoveAll(e => DateTime.UtcNow >= e.ExpiryUtc);
+					if (list.Count == 0) _suspended.TryRemove(key, out _);
+					foreach (var entry in expired)
+					{
+						try
+						{
+							using var proc = Process.GetProcessById(entry.Pid);
+							if (entry.StartTicks == 0 ||
+								proc.StartTime.Ticks == entry.StartTicks)
+								KillProcessTree(proc);
+						}
+						catch { }
+					}
+					_activePrompts.TryRemove(key, out _);
+					_pendingApps.TryRemove(key, out _);
+				}
+			}
+		}
+
 		// Central relock: every path that ends an unlock (lock now,
 		// session lock, USB revoke, pause expiry, config change)
 		// clears every cache so running apps are re-enforced, and
@@ -846,6 +1059,20 @@ namespace SecureAppLocker.Service
 		private void Relock(string reason, bool forceClose = true,
 			bool explicitLock = false)
 		{
+			// Suspended-pending-password apps are force-closed by
+			// any relock: they were never authenticated.
+			KillSuspended(null);
+			if (explicitLock)
+			{
+				// Explicit Lock must mean lock even with a USB key
+				// inserted; otherwise relaunch needs no password.
+				lock (_usbLock)
+				{
+					_isUsbUnlocked = false;
+					_activeUsbKeyFile = string.Empty;
+					_activeUsbLabel = string.Empty;
+				}
+			}
 			_authCache.Clear();
 			_approvedPids.Clear();
 			_safePids.Clear();
@@ -1134,8 +1361,21 @@ namespace SecureAppLocker.Service
 				}
 				catch { }
 
-				KillProcessTree(p);
-				_logger.LogInformation($"Process {procName} natively killed.");
+				// Freeze first, ask second: suspending is instant and
+				// reversible, so a correct password resumes this exact
+				// process with zero relaunch jitter. If suspend is
+				// denied (protected/elevated target), fall back to
+				// the old kill + relaunch-after-unlock path.
+				if (TrySuspendProcess(p.Id))
+				{
+					TrackSuspended(appKey, p);
+					_logger.LogInformation($"Process {procName} suspended pending password.");
+				}
+				else
+				{
+					KillProcessTree(p);
+					_logger.LogInformation($"Process {procName} could not be suspended; killed.");
+				}
 
 				if (_appConfig.EnableLogging)
 				{
@@ -1706,6 +1946,7 @@ namespace SecureAppLocker.Service
 									{
 										ResetLockoutState();
 										_authCache["REMOTE_GLOBAL_UNLOCK"] = DateTime.UtcNow.AddMinutes(minutes);
+										ResumeSuspended(null);
 										NotifyTrayStatusChanged();
 										_logger.LogInformation($"Remote global unlock granted for {minutes} minutes.");
 										if (currentConfig.EnableLogging) LogManager.WriteLog("REMOTE_UNLOCK", "ALL", $"Timeout: {minutes}m");
@@ -1788,9 +2029,13 @@ namespace SecureAppLocker.Service
 													if (currentConfig.EnableLogging) LogManager.WriteLog("UNLOCK_APP", appKey, $"Timeout: {configTimeout}m (Instant={configTimeout==0})");
 												}
 
+												bool globalMode = string.Equals(currentConfig.UnlockMode, "Global", StringComparison.OrdinalIgnoreCase);
+												int resumed = ResumeSuspended(globalMode ? null : appKey);
 												if (pipeServer.IsConnected)
 												{
-													await writer.WriteLineAsync("SUCCESS");
+													// SUCCESS_RESUMED: app already running again;
+													// UI must not relaunch it.
+													await writer.WriteLineAsync(resumed > 0 ? "SUCCESS_RESUMED" : "SUCCESS");
 												}
 
 												if (_pendingApps.TryRemove(appKey, out AppInfo? info))
@@ -1979,7 +2224,8 @@ namespace SecureAppLocker.Service
 										var parts = request.Split('|');
 										if (parts.Length >= 2)
 										{
-											string appKey = parts[1];
+											string appKey = parts[1].Trim().ToLowerInvariant();
+											KillSuspended(appKey);
 											_pendingApps.TryRemove(appKey, out _);
 											_activePrompts.TryRemove(appKey, out _);
 
@@ -2333,7 +2579,11 @@ namespace SecureAppLocker.Service
 						DateTime utcUntil = DateTime.SpecifyKind(state.LockoutUntilUtc.Value, DateTimeKind.Utc);
 						if (utcUntil > DateTime.UtcNow)
 						{
-							_lockoutUntilUtc = utcUntil;
+							// Clamp: skewed clock / tampered file must
+							// never create a permanent lockout.
+							DateTime maxUntil = DateTime.UtcNow.AddMinutes(
+								Math.Clamp(_appConfig.LockoutDurationMinutes, 1, 60));
+							_lockoutUntilUtc = utcUntil > maxUntil ? maxUntil : utcUntil;
 							_failedAttempts = 0;
 						}
 						else
