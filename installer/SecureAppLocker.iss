@@ -500,6 +500,18 @@ begin
     Log('Hardened DACL verified for service ' + Name);
 end;
 
+{ Inno has SaveStringsToUTF8File (array form), not a single-string
+  variant. Passwords may contain non-ANSI characters, so write
+  UTF-8 exactly as the service helper reads it. }
+function SavePasswordToUTF8File(const FileName, Password: String): Boolean;
+var
+  Lines: TArrayOfString;
+begin
+  SetArrayLength(Lines, 1);
+  Lines[0] := Password;
+  Result := SaveStringsToUTF8File(FileName, Lines, False);
+end;
+
 { Ask the running service to relax tamper protection after
   verifying the master password / recovery code. Uses the
   installed service binary as the pipe client. }
@@ -510,7 +522,7 @@ var
 begin
   Result := False;
   TmpFile := ExpandConstant('{tmp}\sal-relax-pw.txt');
-  if not SaveStringToUTF8File(TmpFile, Password, False) then Exit;
+  if not SavePasswordToUTF8File(TmpFile, Password) then Exit;
   if Exec(ExpandConstant('{app}\{#ServiceExe}'),
           '--request-tamper-relax "' + TmpFile + '"', '',
           SW_HIDE, ewWaitUntilTerminated, ResultCode) then
@@ -1519,7 +1531,7 @@ var
 begin
   Result := False;
   TmpFile := ExpandConstant('{tmp}\sal-uninstall-pw.txt');
-  if not SaveStringToUTF8File(TmpFile, Password, False) then Exit;
+  if not SavePasswordToUTF8File(TmpFile, Password) then Exit;
   if Exec(ExpandConstant('{app}\{#ServiceExe}'),
           '--verify-uninstall "' + TmpFile + '"', '',
           SW_HIDE, ewWaitUntilTerminated, ResultCode) then
