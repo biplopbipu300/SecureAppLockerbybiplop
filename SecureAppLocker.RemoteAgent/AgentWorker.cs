@@ -270,31 +270,33 @@ public sealed class AgentWorker : BackgroundService
             closed.TrySetResult();
             return Task.CompletedTask;
         };
+        var statusTracker = new StatusTracker();
         connection.Reconnected += async _ =>
         {
             _logger.LogInformation("Reconnected to relay.");
-            await ReportStatusAsync(connection, ct);
+            await ReportStatusAsync(connection, statusTracker, force: true, ct);
         };
 
         await connection.StartAsync(ct);
         connectedAt = DateTimeOffset.UtcNow;
         _logger.LogInformation("Connected to relay at {Relay}.", relay);
-        await ReportStatusAsync(connection, ct);
+        await ReportStatusAsync(connection, statusTracker, force: true, ct);
 
-        // Periodic status + enrollment-file watch. If Manager writes a
-        // new pairing code / relay URL, drop the connection and let the
-        // outer loop re-pair / reconnect with the new settings.
+        // Event-driven status (local poll, send on change) +
+        // enrollment-file watch. If Manager writes a new pairing
+        // code / relay URL, drop the connection and let the outer
+        // loop re-pair / reconnect with the new settings.
         while (!ct.IsCancellationRequested && !revoked.Task.IsCompleted &&
                !closed.Task.IsCompleted)
         {
-            await Task.Delay(TimeSpan.FromSeconds(15), ct);
+            await Task.Delay(StatusPollInterval, ct);
             if (EnrollmentChanged(config, ref configStamp))
             {
                 _logger.LogInformation("Enrollment changed; restarting connection.");
                 return;
             }
             if (connection.State == HubConnectionState.Connected)
-                await ReportStatusAsync(connection, ct);
+                await ReportStatusAsync(connection, statusTracker, force: false, ct);
         }
 
         if (closed.Task.IsCompleted && !revoked.Task.IsCompleted &&
@@ -333,13 +335,18 @@ public sealed class AgentWorker : BackgroundService
                uri.IsLoopback;
     }
 
-    private async Task ReportStatusAsync(HubConnection connection, CancellationToken ct)
+    private async Task ReportStatusAsync(
+        HubConnection connection, StatusTracker tracker, bool force,
+        CancellationToken ct)
     {
         try
         {
             var status = await QueryStatusAsync(ct);
-            if (status != null)
+            if (status != null && tracker.ShouldSend(status, force))
+            {
                 await connection.InvokeAsync("ReportStatus", status, ct);
+                tracker.MarkSent(status);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -356,8 +363,9 @@ public sealed class AgentWorker : BackgroundService
     //   agent -> relay  {"type":"command_result","result":{...}}
     //                   {"type":"status","status":{...}}
     //                   {"type":"ping"}  (verbatim, see below)
-    // Status every 60 s (vs 15 s on SignalR) and a ping every 30 s
-    // keep relay-side hibernation effective. No inner reconnect
+    // Status is event-driven (3 s local poll, send on change,
+    // 60 s heartbeat) and a ping every 30 s keeps relay-side
+    // hibernation effective. No inner reconnect
     // loop: disconnects return/throw to ExecuteAsync, whose backoff
     // and enrollment re-checks govern reconnects.
 
@@ -393,10 +401,12 @@ public sealed class AgentWorker : BackgroundService
         using var connectionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         CancellationToken token = connectionCts.Token;
 
-        await SendWebSocketStatusAsync(socket, sendLock, token);
+        var statusTracker = new StatusTracker();
+        await SendWebSocketStatusAsync(socket, sendLock, statusTracker,
+            force: true, token);
 
         Task<bool> receiveTask = ReceiveWebSocketLoopAsync(config, socket, sendLock, token);
-        Task statusTask = WebSocketStatusLoopAsync(socket, sendLock, token);
+        Task statusTask = WebSocketStatusLoopAsync(socket, sendLock, statusTracker, token);
         Task pingTask = WebSocketPingLoopAsync(socket, sendLock, token);
         Task watchTask = EnrollmentWatchLoopAsync(config, configStamp, token);
 
@@ -560,12 +570,14 @@ public sealed class AgentWorker : BackgroundService
     }
 
     private async Task WebSocketStatusLoopAsync(
-        ClientWebSocket socket, SemaphoreSlim sendLock, CancellationToken ct)
+        ClientWebSocket socket, SemaphoreSlim sendLock,
+        StatusTracker tracker, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            await Task.Delay(TimeSpan.FromSeconds(60), ct);
-            await SendWebSocketStatusAsync(socket, sendLock, ct);
+            await Task.Delay(StatusPollInterval, ct);
+            await SendWebSocketStatusAsync(socket, sendLock, tracker,
+                force: false, ct);
         }
     }
 
@@ -586,7 +598,8 @@ public sealed class AgentWorker : BackgroundService
     }
 
     private async Task SendWebSocketStatusAsync(
-        ClientWebSocket socket, SemaphoreSlim sendLock, CancellationToken ct)
+        ClientWebSocket socket, SemaphoreSlim sendLock,
+        StatusTracker tracker, bool force, CancellationToken ct)
     {
         DeviceStatus? status;
         try
@@ -601,11 +614,12 @@ public sealed class AgentWorker : BackgroundService
             _logger.LogDebug("Status report failed: {Message}", ex.Message);
             return;
         }
-        if (status == null)
+        if (status == null || !tracker.ShouldSend(status, force))
             return;
         string text = JsonSerializer.Serialize(
             new { type = "status", status }, JsonOptions);
         await SendWebSocketTextAsync(socket, sendLock, text, ct);
+        tracker.MarkSent(status);
     }
 
     private static async Task SendWebSocketTextAsync(
@@ -822,6 +836,62 @@ public sealed class AgentWorker : BackgroundService
 
     // ------------------------- local service -------------------------
 
+    // Event-driven status: poll the local service every few
+    // seconds (a named pipe on this PC -- free) and report to the
+    // relay only when the meaningful state changed, plus a
+    // heartbeat report at least every minute so last-seen stays
+    // fresh. A relay lock undone at the keyboard therefore shows
+    // in the web app within seconds, while free-tier relay usage
+    // stays at a handful of messages per actual lock/unlock.
+    private static readonly TimeSpan StatusPollInterval =
+        TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan StatusHeartbeatInterval =
+        TimeSpan.FromSeconds(60);
+
+    /// <summary>Remembers the last status actually sent on one
+    /// connection, so unchanged polls never reach the relay.</summary>
+    private sealed class StatusTracker
+    {
+        private string? _lastSentKey;
+        private DateTimeOffset _lastSentUtc = DateTimeOffset.MinValue;
+        private bool _confirmPending;
+
+        public bool ShouldSend(DeviceStatus status, bool force)
+        {
+            if (force || _lastSentKey == null)
+                return true;
+            if (!string.Equals(Key(status), _lastSentKey,
+                    StringComparison.Ordinal))
+                return true;
+            // One confirm re-send on the next poll after a change:
+            // the relay floors changed-status writes at 1/s/device
+            // (anti-spam), so a lock+unlock inside that second
+            // could drop the final state until the heartbeat. The
+            // confirm (3 s later) always lands. Cost: one extra
+            // message per real change.
+            if (_confirmPending)
+                return true;
+            return DateTimeOffset.UtcNow - _lastSentUtc >=
+                StatusHeartbeatInterval;
+        }
+
+        public void MarkSent(DeviceStatus status)
+        {
+            string key = Key(status);
+            _confirmPending = !string.Equals(key, _lastSentKey,
+                StringComparison.Ordinal);
+            _lastSentKey = key;
+            _lastSentUtc = DateTimeOffset.UtcNow;
+        }
+
+        // Everything the web app renders, minus ReportedAtUtc.
+        private static string Key(DeviceStatus s) => string.Join("|",
+            s.ProtectionActive, s.Locked, s.UsbUnlocked,
+            s.PausedUntilUtc?.ToUnixTimeMilliseconds(),
+            s.UnlockedUntilUtc?.ToUnixTimeMilliseconds(),
+            s.LocalUnlockedUntilUtc?.ToUnixTimeMilliseconds());
+    }
+
     private async Task<DeviceStatus?> QueryStatusAsync(CancellationToken ct)
     {
         string? reply;
@@ -846,11 +916,19 @@ public sealed class AgentWorker : BackgroundService
 
         bool active = fields.TryGetValue("ACTIVE", out string? a) && a == "1";
         bool usb = fields.TryGetValue("USB", out string? u) && u == "1";
-        var pausedUntil = FromMs("PAUSED_UNTIL");
-        var unlockedUntil = FromMs("GLOBAL_UNTIL");
         var now = DateTimeOffset.UtcNow;
-        bool locked = active && !usb &&
-            !(pausedUntil > now) && !(unlockedUntil > now);
+        // Expired timestamps normalize to null so the meaningful-
+        // status comparison sees the transition (unlock lapsing
+        // must flip the web app back to Locked promptly) and the
+        // PWA never renders a stale "until" time. Older services
+        // omit LOCAL_UNLOCK_UNTIL; FromMs then yields null.
+        DateTimeOffset? Live(string key) =>
+            FromMs(key) is { } until && until > now ? until : null;
+        var pausedUntil = Live("PAUSED_UNTIL");
+        var unlockedUntil = Live("GLOBAL_UNTIL");
+        var localUnlockedUntil = Live("LOCAL_UNLOCK_UNTIL");
+        bool locked = active && !usb && pausedUntil == null &&
+            unlockedUntil == null && localUnlockedUntil == null;
 
         return new DeviceStatus
         {
@@ -858,6 +936,7 @@ public sealed class AgentWorker : BackgroundService
             Locked = locked,
             PausedUntilUtc = pausedUntil,
             UnlockedUntilUtc = unlockedUntil,
+            LocalUnlockedUntilUtc = localUnlockedUntil,
             UsbUnlocked = usb,
             ReportedAtUtc = now,
         };

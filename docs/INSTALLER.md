@@ -3,7 +3,7 @@
 One Inno Setup script (**Inno Setup 6.6 or newer** required to
 build) — `installer/SecureAppLocker.iss` — produces
 `SecureAppLocker-Setup-<version>.exe` (e.g.
-`SecureAppLocker-Setup-1.2.4.exe`; the file/script names keep the
+`SecureAppLocker-Setup-1.2.6.exe`; the file/script names keep the
 legacy SecureAppLocker name) containing the four Windows components
 from the CI publish output. AppLock by Biplop was formerly
 SecureAppLocker and is based on the original project by Osman Onur
@@ -52,6 +52,24 @@ Decisions worth knowing:
   gated, uninstaller guard still applies). Honest limit:
   deep-scan tools walking Program Files/services can still find
   the files — hiding removes the listing, not the installation.
+- **Clean install (opt-in, default off).** The wizard task
+  "Clean install - delete existing settings, protected apps and
+  pairing" (silent: `/CLEANINSTALL`, or `/TASKS=cleaninstall`)
+  wipes `%ProgramData%\SecureAppLocker` (config + backup, lockout
+  state, pairing enrollment, audit log) after the new binaries are
+  in place and before services start, so first run is fresh: new
+  master password in Manager, re-add protected apps, re-pair.
+  When existing data is present, setup authenticates the master
+  password (or recovery code) **before touching anything** —
+  wizard prompt, or `/MASTERPASSWORD=` / `/UNINSTALLPASSWORD=`
+  when silent — so clean install cannot bypass protection; a
+  wrong/cancelled password aborts with the old installation
+  untouched. If the installed files are missing but data remains
+  (e.g. a force-uninstaller deleted the program folder), clean
+  install fails closed: install normally first, then re-run setup
+  with clean install. A wipe that cannot delete the old data is
+  reported as a setup failure (silent setup exits non-zero) with
+  the previous configuration left in place.
 - **Uninstall** requires administrator **and the PC's master
   password**, then stops + deletes both services, kills UI/Manager,
   removes autostart/shortcuts/context menu, and asks whether to also
@@ -85,14 +103,14 @@ intentionally re-pairs.
 Silent deployment (admin shell / deployment tool):
 
 ```bat
-SecureAppLocker-Setup-1.2.4.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+SecureAppLocker-Setup-1.2.6.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
     /RELAYURL=https://relay.example.com /ENROLL=<one-time-pairing-code>
 ```
 
 Plain silent install without pairing (pair later in Manager):
 
 ```bat
-SecureAppLocker-Setup-1.2.4.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+SecureAppLocker-Setup-1.2.6.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ```
 
 Silent uninstall requires the master password via
@@ -121,8 +139,8 @@ dotnet publish SecureAppLocker.Service\SecureAppLocker.Service.csproj       -c R
 dotnet publish SecureAppLocker.Manager\SecureAppLocker.Manager.csproj       -c Release -r win-x64 --self-contained true --no-restore -o .\publish\Manager
 dotnet publish SecureAppLocker.UI\SecureAppLocker.UI.csproj                 -c Release -r win-x64 --self-contained true --no-restore -o .\publish\UI
 dotnet publish SecureAppLocker.RemoteAgent\SecureAppLocker.RemoteAgent.csproj -c Release -r win-x64 --self-contained true --no-restore -o .\publish\RemoteAgent
-& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=1.2.4 installer\SecureAppLocker.iss
-# -> installer\Output\SecureAppLocker-Setup-1.2.4.exe
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=1.2.6 installer\SecureAppLocker.iss
+# -> installer\Output\SecureAppLocker-Setup-1.2.6.exe
 ```
 
 Optional defines: `/DPublishDir=<path>` (default `..\publish` relative

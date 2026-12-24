@@ -505,10 +505,10 @@ namespace SecureAppLocker.UI
 			if (!string.Equals(PasswordInput.Password, candidatePassword, StringComparison.Ordinal))
 				return;
 
-			// Master passwords are at least 8 characters; shorter
+			// Master passwords are at least 6 characters; shorter
 			// candidates can never match, so don't spend a PBKDF2
 			// verification (and the password gate) on them.
-			if (candidatePassword.Length < 8)
+			if (candidatePassword.Length < 6)
 				return;
 
 			string command = _isTrustedRun

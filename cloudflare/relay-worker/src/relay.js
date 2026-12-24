@@ -113,6 +113,9 @@ function sanitizeStatus(status) {
     locked: status.locked === true,
     pausedUntilUtc: validIsoOrNull(status.pausedUntilUtc),
     unlockedUntilUtc: validIsoOrNull(status.unlockedUntilUtc),
+    // Local master-password unlock on the PC (per-app included);
+    // older agents omit it and it sanitizes to null.
+    localUnlockedUntilUtc: validIsoOrNull(status.localUnlockedUntilUtc),
     usbUnlocked: status.usbUnlocked === true,
   };
 }
@@ -1471,7 +1474,7 @@ export class RelayDO {
   /**
    * Persist a device status snapshot, throttled for free-plan
    * quota: unchanged statuses write at most once a minute per
-   * device (the agent reports every 60 s on this transport).
+   * device (the agent sends on change plus a 60 s heartbeat).
    * Broadcasts only when the meaningful state changed.
    */
   storeStatus(deviceId, status, force) {

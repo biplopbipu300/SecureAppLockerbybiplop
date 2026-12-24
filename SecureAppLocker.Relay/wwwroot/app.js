@@ -408,6 +408,8 @@ function statusPill(device) {
     return `<span class="pill pill-paused">Paused until ${esc(untilTime(s.pausedUntilUtc))}</span>`;
   if (isFuture(s.unlockedUntilUtc))
     return `<span class="pill pill-unlocked">Unlocked until ${esc(untilTime(s.unlockedUntilUtc))}</span>`;
+  if (isFuture(s.localUnlockedUntilUtc))
+    return `<span class="pill pill-unlocked">Unlocked on PC until ${esc(untilTime(s.localUnlockedUntilUtc))}</span>`;
   if (s.usbUnlocked) return `<span class="pill pill-unlocked">USB unlocked</span>`;
   if (s.locked === false) return `<span class="pill pill-unlocked">Unlocked</span>`;
   return `<span class="pill pill-locked">Locked</span>`;

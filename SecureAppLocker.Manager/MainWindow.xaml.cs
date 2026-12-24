@@ -452,9 +452,9 @@ namespace SecureAppLocker.Manager
                             return;
                         }
 
-                        if (newPasswordBox.Password.Length < 8)
+                        if (newPasswordBox.Password.Length < 6)
                         {
-                            errorTextBlock.Text = LocalizationManager.T("Password.TooShortError", "Master password must be at least 8 characters.");
+                            errorTextBlock.Text = LocalizationManager.T("Password.TooShortError", "Master password must be at least 6 characters.");
                             errorTextBlock.Visibility = Visibility.Visible;
                             return;
                         }
@@ -552,10 +552,10 @@ namespace SecureAppLocker.Manager
                         return;
                     }
 
-                    if (newPasswordBox.Password.Length < 8 ||
+                    if (newPasswordBox.Password.Length < 6 ||
                         !Regex.IsMatch(newPasswordBox.Password, PasswordRegex))
                     {
-                        errorTextBlock.Text = LocalizationManager.T("Password.TooShortError", "Master password must be at least 8 characters (English letters, numbers, standard punctuation).");
+                        errorTextBlock.Text = LocalizationManager.T("Password.TooShortError", "Master password must be at least 6 characters (English letters, numbers, standard punctuation).");
                         errorTextBlock.Visibility = Visibility.Visible;
                         deferral.Complete();
                         return;
@@ -3005,9 +3005,9 @@ namespace SecureAppLocker.Manager
                 return;
             }
 
-            if (newPass.Length < 8)
+            if (newPass.Length < 6)
             {
-                ShowError(LocalizationManager.T("Password.TooShortError", "Master password must be at least 8 characters."));
+                ShowError(LocalizationManager.T("Password.TooShortError", "Master password must be at least 6 characters."));
                 return;
             }
 

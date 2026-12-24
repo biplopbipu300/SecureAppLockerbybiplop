@@ -447,6 +447,9 @@ async Task<CommandResult> DispatchAsync(
         if (status.UnlockedUntilUtc is { } unlocked &&
             (unlocked < statusNow.AddDays(-1) || unlocked > statusNow.AddDays(7)))
             status.UnlockedUntilUtc = null;
+        if (status.LocalUnlockedUntilUtc is { } localUnlocked &&
+            (localUnlocked < statusNow.AddDays(-1) || localUnlocked > statusNow.AddDays(7)))
+            status.LocalUnlockedUntilUtc = null;
         status.ReportedAtUtc = statusNow;
         store.Mutate(data =>
         {

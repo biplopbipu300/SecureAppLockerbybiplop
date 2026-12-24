@@ -5,6 +5,30 @@ based on the original SecureAppLocker by Osman Onur Koç, MIT).
 Format loosely follows [Keep a Changelog](https://keepachangelog.com);
 versions follow [Semantic Versioning](https://semver.org).
 
+## [1.2.6] — 2026-12-24
+
+### Added
+- **Clean install option:** unchecked wizard task (silent:
+  `/CLEANINSTALL`) deletes existing settings, protected apps and
+  pairing so first run starts fresh. With existing data present
+  it requires the master password before anything is touched, so
+  it cannot bypass protection.
+
+### Changed
+- **Master password minimum is now 6 characters** (was 8) in
+  Manager setup/change/recovery and the prompt's silent
+  auto-unlock. Existing longer passwords are unaffected; lockout
+  protections unchanged.
+
+### Fixed
+- **Relay web app no longer says "Locked" after a local unlock:**
+  the service now reports the latest local (per-app included)
+  unlock expiry, the agent polls locally every 3 s and reports
+  to the relay only on change (plus a 60 s heartbeat and one
+  confirm re-send), and the device card shows "Unlocked on PC
+  until …". Free-tier usage stays at a few messages per actual
+  lock/unlock.
+
 ## [1.2.4] — 2026-12-16
 
 ### Added

@@ -126,7 +126,33 @@ res = await req("/api/devices", { cookie: adminCookie });
 let devices = await res.json();
 assert.equal(devices[0].online, true);
 assert.equal(devices[0].status.locked, true);
+assert.equal(devices[0].status.localUnlockedUntilUtc, null,
+  "older agents omit localUnlockedUntilUtc; it sanitizes to null");
 assert.equal(devices[0].ownerUsername, "admin");
+
+// local master-password unlock on the PC is reported truthfully
+// (wait out the relay's 1 s changed-status write floor first)
+await new Promise(r => setTimeout(r, 1100));
+const localUntil = new Date(Date.now() + 5 * 60_000).toISOString();
+await relay.webSocketMessage(deviceWs, JSON.stringify({
+  type: "status",
+  status: { protectionActive: true, locked: false, pausedUntilUtc: null, unlockedUntilUtc: null, localUnlockedUntilUtc: localUntil, usbUnlocked: false, reportedAtUtc: new Date().toISOString() },
+}));
+res = await req("/api/devices", { cookie: adminCookie });
+devices = await res.json();
+assert.equal(devices[0].status.locked, false);
+assert.equal(devices[0].status.localUnlockedUntilUtc, localUntil);
+
+// junk local-unlock timestamps are sanitized away, not stored
+await new Promise(r => setTimeout(r, 1100));
+await relay.webSocketMessage(deviceWs, JSON.stringify({
+  type: "status",
+  status: { protectionActive: true, locked: true, pausedUntilUtc: null, unlockedUntilUtc: null, localUnlockedUntilUtc: "not-a-date", usbUnlocked: false, reportedAtUtc: new Date().toISOString() },
+}));
+res = await req("/api/devices", { cookie: adminCookie });
+devices = await res.json();
+assert.equal(devices[0].status.locked, true);
+assert.equal(devices[0].status.localUnlockedUntilUtc, null);
 
 // lock command: capture envelope, verify signature, reply result
 const lockPromise = req(`/api/devices/${pair.deviceId}/lock`, { method: "POST", cookie: adminCookie, body: {} });
@@ -387,7 +413,7 @@ await relay.webSocketMessage(ws2, JSON.stringify({
 res = await req("/api/devices", { cookie: adminCookie });
 const sanitized = (await res.json()).find((d) => d.id === pair2.deviceId).status;
 assert.deepEqual(Object.keys(sanitized).sort(),
-  ["locked", "pausedUntilUtc", "protectionActive", "reportedAtUtc", "unlockedUntilUtc", "usbUnlocked"]);
+  ["localUnlockedUntilUtc", "locked", "pausedUntilUtc", "protectionActive", "reportedAtUtc", "unlockedUntilUtc", "usbUnlocked"]);
 assert.equal(sanitized.protectionActive, false, "non-boolean status coerced");
 assert.equal(sanitized.pausedUntilUtc, null, "invalid date dropped");
 

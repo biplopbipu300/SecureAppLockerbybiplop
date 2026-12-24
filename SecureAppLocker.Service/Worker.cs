@@ -2025,6 +2025,7 @@ namespace SecureAppLocker.Service
 														_authCache[appKey] = DateTime.UtcNow.Add(cacheDuration);
 													}
 
+													NotifyTrayStatusChanged();
 													_logger.LogInformation($"Access Granted for {appKey} for {cacheDuration.TotalMinutes} minutes.");
 													if (currentConfig.EnableLogging) LogManager.WriteLog("UNLOCK_APP", appKey, $"Timeout: {configTimeout}m (Instant={configTimeout==0})");
 												}
@@ -2507,10 +2508,35 @@ namespace SecureAppLocker.Service
 				globalUntilMs = Math.Max(globalUntilMs, remoteUntilMs);
 			}
 
+			// Latest LOCAL unlock expiry (per-app, terminal-ecosystem
+			// and global-mode unlocks granted on this PC). Without it
+			// a per-app master-password unlock was invisible outside
+			// the service: the tray and the relay web app kept saying
+			// "Locked" while the user was using the unlocked app.
+			// REMOTE_GLOBAL_UNLOCK is excluded -- it already rides in
+			// GLOBAL_UNTIL above and must not read as a local unlock.
+			long localUnlockUntilMs = 0;
+			if (currentConfig.IsActive)
+			{
+				DateTime nowUtc = DateTime.UtcNow;
+				foreach (var entry in _authCache)
+				{
+					if (entry.Value <= nowUtc ||
+						string.Equals(entry.Key, "REMOTE_GLOBAL_UNLOCK",
+							StringComparison.Ordinal))
+						continue;
+					long entryMs = new DateTimeOffset(
+						DateTime.SpecifyKind(entry.Value, DateTimeKind.Utc))
+						.ToUnixTimeMilliseconds();
+					if (entryMs > localUnlockUntilMs)
+						localUnlockUntilMs = entryMs;
+				}
+			}
+
 			string langCode = LocalizationManager.NormalizeCode(currentConfig.Language);
 			string escapedLabel = Uri.EscapeDataString(usbActive ? usbLabel : string.Empty);
 
-			return $"ACTIVE={(currentConfig.IsActive ? "1" : "0")};PAUSED_UNTIL={pausedUntilMs};GLOBAL_UNTIL={globalUntilMs};USB={(usbActive ? "1" : "0")};USB_LABEL={escapedLabel};LANG={langCode}";
+			return $"ACTIVE={(currentConfig.IsActive ? "1" : "0")};PAUSED_UNTIL={pausedUntilMs};GLOBAL_UNTIL={globalUntilMs};LOCAL_UNLOCK_UNTIL={localUnlockUntilMs};USB={(usbActive ? "1" : "0")};USB_LABEL={escapedLabel};LANG={langCode}";
 		}
 
 		private void NotifyTrayStatusChanged()

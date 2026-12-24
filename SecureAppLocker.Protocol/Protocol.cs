@@ -76,10 +76,19 @@ public sealed class DeviceStatus
 {
     /// <summary>Protection switch on the PC (service IsActive).</summary>
     public bool ProtectionActive { get; set; }
-    /// <summary>True when apps are currently locked (no live unlock/pause).</summary>
+    /// <summary>True when apps are currently locked (no live
+    /// unlock of any kind and no pause).</summary>
     public bool Locked { get; set; }
     public DateTimeOffset? PausedUntilUtc { get; set; }
+    /// <summary>Global unlock expiry (remote unlock, or global-mode
+    /// local unlock): every protected app is open until then.</summary>
     public DateTimeOffset? UnlockedUntilUtc { get; set; }
+    /// <summary>Latest expiry of an unlock granted locally on the PC
+    /// with the master password (per-app mode included). Lets the
+    /// web app show "Unlocked on PC" instead of a stale "Locked"
+    /// after a relay lock is undone at the keyboard. Null when no
+    /// local unlock is live; older agents simply omit it.</summary>
+    public DateTimeOffset? LocalUnlockedUntilUtc { get; set; }
     public bool UsbUnlocked { get; set; }
     public DateTimeOffset ReportedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }

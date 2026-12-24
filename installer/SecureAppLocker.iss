@@ -7,10 +7,10 @@
 ; projects into .\publish\Service, Manager, UI and RemoteAgent, and
 ; after scripts\generate-icons.py has produced the icon assets):
 ;
-;   ISCC.exe /DMyAppVersion=1.2.5 installer\SecureAppLocker.iss
+;   ISCC.exe /DMyAppVersion=1.2.6 installer\SecureAppLocker.iss
 ;
 ; Optional defines:
-;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.5)
+;   /DMyAppVersion=x.y.z   version stamped into the installer (default 1.2.6)
 ;   /DPublishDir=<path>    publish output root (default ..\publish)
 ;   /DOutputDir=<path>     installer output dir (default installer\Output)
 ;
@@ -20,13 +20,20 @@
 ; the setup log by this script). /ENROLL and /RELAYURL must be given
 ; together; there is no default relay address:
 ;
-;   SecureAppLocker-Setup-1.2.5.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
+;   SecureAppLocker-Setup-1.2.6.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART ^
 ;       /RELAYURL=https://relay.example.com /ENROLL=<pairing-code>
+;
+; Clean install (delete existing settings, protected apps and
+; pairing, first run starts fresh) is an unchecked task in the
+; wizard, or /CLEANINSTALL for silent setup. When existing data
+; is present it requires the master password (wizard prompt, or
+; /MASTERPASSWORD= / /UNINSTALLPASSWORD= when silent) before
+; anything is wiped -- it must not become a protection bypass.
 ;
 ; See docs\INSTALLER.md for the full deployment + test guide.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.5"
+  #define MyAppVersion "1.2.6"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\publish"
@@ -97,6 +104,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut to AppLock by Biplop Manager"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+Name: "cleaninstall"; Description: "&Clean install - delete existing settings, protected apps and pairing"; GroupDescription: "Existing settings:"; Flags: unchecked
 
 [Dirs]
 Name: "{app}\Service"
@@ -152,6 +160,15 @@ const
 var
   ServicesFailed: Boolean;
   VerifiedUninstallPassword: String;
+  { Clean install: set in PrepareToInstall after authentication;
+    the wipe itself runs in ssPostInstall, once the new binaries
+    are in place but before enrollment/service start. }
+  CleanInstallPending: Boolean;
+  CleanInstallFailed: Boolean;
+  { Master password already verified during this setup run
+    (clean-install authentication), reused for TAMPER_RELAX so
+    the user is not prompted twice. }
+  VerifiedMasterPassword: String;
 
 { ---------- small helpers ---------- }
 
@@ -1348,13 +1365,166 @@ begin
             StopServiceAndWait(ServiceName);
 end;
 
+{ ---------- clean install ---------- }
+
+function DataDirPath: String;
+begin
+  Result := ExpandConstant('{commonappdata}\SecureAppLocker');
+end;
+
+{ Any data a clean install would destroy. Mirrors the service
+  binary's --verify-uninstall fail-closed set, plus the config
+  itself: a deleted config.dat with enrollment/backup left
+  behind must not read as "nothing to protect". }
+function ExistingDataPresent: Boolean;
+var
+  Dir: String;
+begin
+  Dir := DataDirPath;
+  Result := FileExists(Dir + '\config.dat') or
+            FileExists(Dir + '\config.dat.bak') or
+            FileExists(Dir + '\remote-agent.json') or
+            FileExists(Dir + '\lockout.dat');
+end;
+
+{ Verify a master password / recovery code against the stored
+  hash via the installed service binary (--verify-uninstall:
+  exit 0 = correct, or genuinely no master password set;
+  1 = wrong, or corrupt/missing config with other data present).
+  False when the binary is absent: verification is impossible,
+  and clean install/uninstall must fail closed, not guess. }
+function VerifyExistingMasterPassword(const Password: String): Boolean;
+var
+  TmpFile: String;
+  ResultCode: Integer;
+begin
+  Result := False;
+  if not FileExists(ExpandConstant('{app}\{#ServiceExe}')) then
+    Exit;
+  TmpFile := ExpandConstant('{tmp}\sal-verify-pw.txt');
+  if not SavePasswordToUTF8File(TmpFile, Password) then Exit;
+  if Exec(ExpandConstant('{app}\{#ServiceExe}'),
+          '--verify-uninstall "' + TmpFile + '"', '',
+          SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := ResultCode = 0;
+  DeleteFile(TmpFile);
+end;
+
+{ Bare flag support: /CLEANINSTALL carries no =value, which
+  {param:...} cannot distinguish from absent. }
+function HasSetupParam(const Name: String): Boolean;
+var
+  I: Integer;
+  Arg: String;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    Arg := Uppercase(ParamStr(I));
+    if (Arg = '/' + Name) or (Pos('/' + Name + '=', Arg) = 1) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function CleanInstallRequested: Boolean;
+begin
+  Result := WizardIsTaskSelected('cleaninstall') or
+            HasSetupParam('CLEANINSTALL');
+end;
+
+{ Authenticate a requested clean install BEFORE setup touches
+  services, DACLs or files, so a failed/cancelled authentication
+  leaves the existing installation exactly as it was. Returns ''
+  to proceed (CleanInstallPending set when a wipe is owed), or
+  the error PrepareToInstall should abort with. }
+function AuthenticateCleanInstall: String;
+var
+  Password: String;
+  Attempt: Integer;
+begin
+  Result := '';
+  CleanInstallPending := False;
+  if not CleanInstallRequested then
+    Exit;
+  if not ExistingDataPresent then
+  begin
+    { Nothing to wipe and nothing to bypass: fresh PC. }
+    CleanInstallPending := True;
+    Exit;
+  end;
+  if not FileExists(ExpandConstant('{app}\{#ServiceExe}')) then
+  begin
+    Result := 'Clean install cannot verify the master password ' +
+      'because the installed AppLock by Biplop files are missing. ' +
+      'Install normally first, then run setup again and choose ' +
+      'clean install.';
+    Exit;
+  end;
+  Password := ExpandConstant('{param:MASTERPASSWORD|}');
+  if Password = '' then
+    Password := ExpandConstant('{param:UNINSTALLPASSWORD|}');
+  if Password <> '' then
+  begin
+    if VerifyExistingMasterPassword(Password) then
+    begin
+      VerifiedMasterPassword := Password;
+      CleanInstallPending := True;
+    end
+    else
+      Result := 'Clean install blocked: wrong master password ' +
+        'or recovery code.';
+    Exit;
+  end;
+  { No password supplied: succeeds only when no master password
+    is set yet (never-configured install). }
+  if VerifyExistingMasterPassword('') then
+  begin
+    CleanInstallPending := True;
+    Exit;
+  end;
+  if WizardSilent then
+  begin
+    Result := 'Clean install requires the master password ' +
+      '(silent setup: pass /CLEANINSTALL with ' +
+      '/MASTERPASSWORD=<master password>).';
+    Exit;
+  end;
+  for Attempt := 1 to 3 do
+  begin
+    Password := PromptForMasterPassword(
+      'AppLock by Biplop Clean Install');
+    if Password = '' then
+    begin
+      Result := 'Clean install cancelled. Nothing was changed.';
+      Exit;
+    end;
+    if VerifyExistingMasterPassword(Password) then
+    begin
+      VerifiedMasterPassword := Password;
+      CleanInstallPending := True;
+      Exit;
+    end;
+    MsgBox('Wrong master password or recovery code. ' +
+      'Clean install blocked.', mbError, MB_OK);
+  end;
+  Result := 'Clean install blocked: wrong master password ' +
+    'or recovery code.';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Password: String;
   Attempt, ResultCode: Integer;
   Relaxed: Boolean;
 begin
-  Result := '';
+  { Clean-install authentication first: aborting here leaves
+    services, DACLs and settings untouched. }
+  Result := AuthenticateCleanInstall;
+  if Result <> '' then
+    Exit;
   if ServiceExists(ServiceName) or ServiceExists(AgentServiceName) then
   begin
     { Upgrade/repair. Pre-1.2.4 services can be relaxed directly
@@ -1371,7 +1541,9 @@ begin
       RunTool(ScExe, 'start "' + ServiceName + '"', ResultCode);
       WaitForServiceRunning(ServiceName);
       Relaxed := False;
-      Password := ExpandConstant('{param:MASTERPASSWORD|}');
+      Password := VerifiedMasterPassword;
+      if Password = '' then
+        Password := ExpandConstant('{param:MASTERPASSWORD|}');
       if Password <> '' then
         Relaxed := RequestTamperRelax(Password)
       else if not WizardSilent then
@@ -1425,6 +1597,7 @@ begin
   if CurStep = ssPostInstall then
   begin
     ServicesFailed := False;
+    CleanInstallFailed := False;
     EnrollmentError := '';
     { Upgrades from <=1.2.3: delete the old Add/Remove Programs
       entry (CreateUninstallRegKey=no only stops creating a new
@@ -1439,6 +1612,25 @@ begin
       'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
       '{7C10C0D9-C350-4C00-BFC7-66B524D0BE8A}_is1');
     RemoveOldStartMenuShortcuts;
+    { Clean install wipe: new binaries are in place, services
+      are still stopped, enrollment/service configuration below
+      has not run -- so the first start is a genuine first run
+      (new master password in Manager, re-add apps, re-pair).
+      Authentication already happened in PrepareToInstall.
+      Deletes config (+.bak), lockout state, pairing enrollment,
+      audit log and the legacy tamper-guard pause flag with the
+      rest of the data folder; ApplyDataFolderAcls recreates it
+      with the locked-down ACLs. }
+    if CleanInstallPending then
+    begin
+      Log('Clean install: deleting existing data in ' + DataDirPath);
+      DelTree(DataDirPath, True, True, True);
+      if ExistingDataPresent then
+      begin
+        CleanInstallFailed := True;
+        Log('Clean install: existing data could not be fully deleted');
+      end;
+    end;
     ApplyDataFolderAcls;
     { Enrollment only from /ENROLL + /RELAYURL together; no wizard
       page and no default relay. Without /ENROLL nothing is written
@@ -1492,8 +1684,14 @@ begin
     if WizardSilent then
     begin
       { Silent deployment must not report success when the services
-        are not running or a requested enrollment failed. }
-      if ServicesFailed and (EnrollmentError <> '') then
+        are not running, a requested enrollment failed, or a
+        requested clean install did not actually wipe. Tamper
+        layers were already restored above, before this raise. }
+      if CleanInstallFailed then
+        RaiseException('Clean install did not delete the existing ' +
+          'AppLock by Biplop settings; the previous configuration ' +
+          'is still in place. See the setup log.')
+      else if ServicesFailed and (EnrollmentError <> '') then
         RaiseException('AppLock by Biplop services could not be ' +
           'registered or started, and remote pairing was not set ' +
           'up. See the setup log.')
@@ -1505,6 +1703,11 @@ begin
     end
     else
     begin
+      if CleanInstallFailed then
+        MsgBox('AppLock by Biplop was installed, but the clean ' +
+               'install could not delete the existing settings; ' +
+               'the previous configuration is still in place. ' +
+               'See the setup log.', mbError, MB_OK);
       if ServicesFailed then
         MsgBox('AppLock by Biplop was installed, but a Windows ' +
                'service could not be registered or started. ' +
@@ -1525,18 +1728,8 @@ end;
   bypass this by deleting files manually; the guard stops casual
   removal by other users of the PC. }
 function VerifyUninstallPassword(const Password: String): Boolean;
-var
-  TmpFile: String;
-  ResultCode: Integer;
 begin
-  Result := False;
-  TmpFile := ExpandConstant('{tmp}\sal-uninstall-pw.txt');
-  if not SavePasswordToUTF8File(TmpFile, Password) then Exit;
-  if Exec(ExpandConstant('{app}\{#ServiceExe}'),
-          '--verify-uninstall "' + TmpFile + '"', '',
-          SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    Result := ResultCode = 0;
-  DeleteFile(TmpFile);
+  Result := VerifyExistingMasterPassword(Password);
 end;
 
 function InitializeUninstall(): Boolean;

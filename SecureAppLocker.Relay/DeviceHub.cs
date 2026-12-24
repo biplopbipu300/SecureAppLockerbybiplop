@@ -109,6 +109,9 @@ public sealed class DeviceHub : Hub
         if (status.UnlockedUntilUtc is { } unlocked &&
             (unlocked < now.AddDays(-1) || unlocked > now.AddDays(7)))
             status.UnlockedUntilUtc = null;
+        if (status.LocalUnlockedUntilUtc is { } localUnlocked &&
+            (localUnlocked < now.AddDays(-1) || localUnlocked > now.AddDays(7)))
+            status.LocalUnlockedUntilUtc = null;
         status.ReportedAtUtc = now;
         _store.Mutate(data =>
         {

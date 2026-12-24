@@ -141,9 +141,14 @@ Messages are single JSON text frames, camelCase, ≤ 64 KB:
 | agent → relay | `{"type":"ping"}` — exactly this string, every 30 s |
 
 The ping is answered by a Durable Object **auto-response**, so an
-idle PC never wakes the DO. Status is reported on connect and
-every 60 s on this transport (SignalR path: 15 s); the relay
-throttles unchanged-status writes to once a minute per device.
+idle PC never wakes the DO. Status is event-driven: the agent
+polls the local service every 3 s (a named pipe on the PC, free)
+and reports only when the meaningful state changed -- including
+a local master-password unlock (`localUnlockedUntilUtc`, per-app
+unlocks included), so the web app flips from Locked to "Unlocked
+on PC" within seconds -- plus one confirm re-send and a 60 s
+heartbeat. The relay throttles unchanged-status writes to once
+a minute per device and floors changed writes at 1/s/device.
 Commands fail fast when the device socket is absent (`offline`),
 time out after 20 s, and are never queued — identical semantics
 to the ASP.NET relay. Envelope verification (pinned ECDSA key,
@@ -225,7 +230,7 @@ Rough per-device-per-day estimate, PC on 24 h:
 | Traffic | Count | Billed as |
 |---|---|---|
 | Ping every 30 s (auto-response, DO stays asleep) | 2,880 msgs | ~144 DO requests, ~0 duration |
-| Status every 60 s (throttled writes) | 1,440 msgs | ~72 DO requests, ≤1,440 rows written |
+| Status heartbeat every 60 s + on change (throttled writes) | ~1,440 msgs | ~72 DO requests, ≤1,440 rows written |
 | PWA open 1 h (20 s polling + actions) | ~200 HTTP | ~200 Worker + DO requests |
 | Lock/unlock commands | ~20 | ~20 requests, ~40 audit rows |
 | Static PWA shell | cached by service worker | 0 Worker invocations |
